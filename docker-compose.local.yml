@@ -1,0 +1,101 @@
+services:
+  # Base de Dados
+  postgres:
+    image: postgres:15-alpine
+    container_name: pdv-master-postgres-local
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: pdv_master
+      POSTGRES_USER: pdv_master_user
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no arquivo .env da raiz}
+    volumes:
+      - postgres_local_data:/var/lib/postgresql/data
+      # Só schema.sql: o entrypoint não executa .js, e setup-db.sql/fix-db.sql
+      # duplicam (com erro) o usuário e o banco que já vêm do environment.
+      - ./backend/database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
+    ports:
+      - "5432:5432"
+    networks:
+      - pdv-master-local
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U pdv_master_user -d pdv_master" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # pgAdmin para administração do banco
+  pgadmin:
+    image: dpage/pgadmin4:8
+    container_name: pdv-master-pgadmin-local
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@pdvmaster.local
+      PGADMIN_DEFAULT_PASSWORD: admin123
+      PGADMIN_CONFIG_SERVER_MODE: 'False'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "5050:80"
+    networks:
+      - pdv-master-local
+
+  # Backend API (Development)
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.dev
+    container_name: pdv-master-backend-local
+    restart: unless-stopped
+    environment:
+      NODE_ENV: development
+      PORT: 3001
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_NAME: pdv_master
+      DATABASE_USER: pdv_master_user
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?defina DATABASE_PASSWORD no arquivo .env da raiz}
+      DATABASE_SSL: false
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET de no minimo 64 caracteres, definido no .env da raiz}
+      CERTIFICATE_ENCRYPTION_KEY: ${CERTIFICATE_ENCRYPTION_KEY:?CERTIFICATE_ENCRYPTION_KEY de 64 caracteres hex, definido no .env da raiz}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "3001:3001"
+    volumes:
+      - ./backend:/app
+      - /app/node_modules
+    networks:
+      - pdv-master-local
+
+  # Frontend React (Development)
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.dev
+    container_name: pdv-master-frontend-local
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      VITE_API_URL: http://localhost:3001/api
+      VITE_APP_NAME: PDV Master (Local)
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    networks:
+      - pdv-master-local
+    depends_on:
+      - backend
+
+volumes:
+  postgres_local_data:
+
+
+networks:
+  pdv-master-local:
+    driver: bridge

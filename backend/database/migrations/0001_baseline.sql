@@ -1,0 +1,9 @@
+-- 0001_baseline.sql — baseline do schema (relatório item 13)
+--
+-- Instalações novas recebem o schema completo pelo initdb (schema.sql) e este
+-- arquivo apenas marca a versão 1 como aplicada em schema_migrations.
+-- Bancos criados até 07/11/2026 (correções do relatório de auditoria já
+-- aplicadas manualmente) também recebem a marcação ao rodar `npm run db:migrate`.
+--
+-- NÃO ALTERAR este arquivo depois de aplicado: o runner compara o checksum e
+-- recusa o boot em caso de drift. Mudanças futuras viram 0002_*.sql.

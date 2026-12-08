@@ -1,0 +1,24 @@
+{
+    "name": "pdv-master",
+    "version": "1.0.0",
+    "private": true,
+    "description": "PDV Master - Sistema de Ponto de Venda e ERP",
+    "scripts": {
+        "install:all": "npm install",
+        "dev:backend": "npm run dev --workspace backend",
+        "dev:frontend": "npm run dev --workspace frontend",
+        "build:backend": "npm run build --workspace backend",
+        "build:frontend": "npm run build --workspace frontend",
+        "docker:up": "docker compose up --build",
+        "docker:local": "docker compose -f docker-compose.local.yml up --build",
+        "docker:down": "docker compose down",
+        "docker:prod": "docker compose -f docker-compose.prod.yml up --build -d",
+        "test:all": "npm run test --workspace backend -- --run && npm run test --workspace frontend -- --run",
+        "lint:all": "npm run lint --workspace backend && npm run lint --workspace frontend"
+    },
+    "workspaces": [
+        "backend",
+        "frontend"
+    ],
+    "devDependencies": {}
+}

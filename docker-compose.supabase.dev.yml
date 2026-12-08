@@ -1,0 +1,5 @@
+# Mantem o frontend de desenvolvimento apontando para a mesma porta da API.
+services:
+  backend:
+    ports:
+      - "127.0.0.1:3001:3001"

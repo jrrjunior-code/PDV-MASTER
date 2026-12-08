@@ -1,0 +1,134 @@
+# Produção (relatório item 10).
+# - TLS: sem certificado no repositório, o stack publica só a porta 80.
+#   Decisão: terminar TLS em proxy reverso do host (certbot/nginx apontando
+#   para este stack) ou publicar 443 com volume de certs do lojista.
+# - Fiscal (itens 11, 12): ACBr Monitor + certificado .pfx ficam na ESTAÇÃO
+#   do lojista (Windows), nunca no container. O backend conversa com o ACBr
+#   via ACBR_HOST/ACBR_PORT (default host.docker.internal:3434) e enxerga o
+#   .pfx pelo volume ./backend/certs → /app/certs (CERTIFICATE_PATH).
+# - Primeira instalação: o schema entra pelo initdb; para criar o admin rode
+#   `docker compose run --rm -e ADMIN_INITIAL_PASSWORD=... backend npm run db:seed:prod`.
+
+services:
+  # Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: pdv-master-postgres-prod
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DATABASE_NAME:-pdv_master}
+      POSTGRES_USER: ${DATABASE_USER:-pdv_master_user}
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?DATABASE_PASSWORD é obrigatório no ambiente de produção}
+    volumes:
+      - postgres_prod_data:/var/lib/postgresql/data
+      # Só schema.sql: o entrypoint não executa .js, e setup-db.sql/fix-db.sql
+      # duplicam (com erro) o usuário e o banco que já vêm do environment.
+      - ./backend/database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
+    # Exigido por depends_on: condition: service_healthy (item 10): sem isto o
+    # compose aborta o `up` antes de subir o backend.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - pdv-master-prod
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 256M
+
+  # Backend API
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: production
+    container_name: pdv-master-backend-prod
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      TRUST_PROXY: 1
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      PORT: 3001
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_NAME: ${DATABASE_NAME:-pdv_master}
+      DATABASE_USER: ${DATABASE_USER:-pdv_master_user}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?DATABASE_PASSWORD é obrigatório no ambiente de produção}
+      DATABASE_SSL: false
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET with at least 64 characters is required}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET with at least 64 characters is required}
+      CORS_ORIGIN: ${CORS_ORIGIN:?public origin of the frontend, comma-separated}
+      # ACBr Monitor (item 11): roda na ESTAÇÃO do lojista, não no container.
+      # host.docker.internal resolve para a máquina que sobe o compose (ver
+      # extra_hosts); troque ACBR_HOST pelo IP da estação se forem diferentes.
+      ACBR_HOST: ${ACBR_HOST:-host.docker.internal}
+      ACBR_PORT: ${ACBR_PORT:-3434}
+      # Certificado digital (item 12): o .pfx fica em ./backend/certs no host
+      # e é montado em /app/certs — fora da imagem (nem o .gitignora versiona).
+      CERTIFICATE_PATH: ${CERTIFICATE_PATH:-/app/certs/nfce_certificate.pfx}
+      # Exigida pelo env.ts em produção: sem ela o boot do backend falha.
+      CERTIFICATE_ENCRYPTION_KEY: ${CERTIFICATE_ENCRYPTION_KEY:?CERTIFICATE_ENCRYPTION_KEY (64 hex chars) é obrigatória em produção}
+    extra_hosts:
+      # Permite host.docker.internal no Linux (Docker 20.10+) — aponta para o
+      # host que roda o ACBr Monitor na estação do lojista.
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - backend_prod_uploads:/app/uploads
+      - backend_prod_private:/app/private
+      # Certificado digital fora da imagem (item 12): solte o .pfx deste
+      # diretório no host; montado somente leitura.
+      - ./backend/certs:/app/certs:ro
+    networks:
+      - pdv-master-prod
+    deploy:
+      replicas: 1
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 256M
+
+  # Frontend React (Nginx)
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        # O Vite injeta import.meta.env.VITE_API_URL em BUILD time: o valor
+        # precisa entrar pelo build, não pelo `environment:` do container
+        # (relatório item 10). /api = mesmo origin, proxy do nginx.
+        VITE_API_URL: ${VITE_API_URL:-/api}
+    container_name: pdv-master-frontend-prod
+    restart: unless-stopped
+    ports:
+      # TLS: ver decisão no topo do arquivo.
+      - "80:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - pdv-master-prod
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+        reservations:
+          memory: 64M
+
+volumes:
+  postgres_prod_data:
+  backend_prod_uploads:
+  backend_prod_private:
+
+
+networks:
+  pdv-master-prod:
+    driver: bridge

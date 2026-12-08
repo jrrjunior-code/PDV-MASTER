@@ -1,0 +1,47 @@
+# Disposable local smoke environment. Never use these fixture credentials in production.
+services:
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: pdv_validation
+      POSTGRES_PASSWORD: validation-only-password
+      POSTGRES_DB: pdv_validation
+    tmpfs:
+      - /var/lib/postgresql/data
+    volumes:
+      - ./backend/database/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U pdv_validation -d pdv_validation]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  backend:
+    image: pdv-master-backend:validated
+    environment:
+      NODE_ENV: production
+      TRUST_PROXY: 1
+      DATABASE_HOST: postgres
+      DATABASE_NAME: pdv_validation
+      DATABASE_USER: pdv_validation
+      DATABASE_PASSWORD: validation-only-password
+      DATABASE_SSL: 'false'
+      JWT_SECRET: validation-only-jwt-secret-not-for-production-0000000000000000000000
+      JWT_REFRESH_SECRET: validation-only-refresh-secret-not-for-production-0000000000000000
+      CERTIFICATE_ENCRYPTION_KEY: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      CORS_ORIGIN: http://localhost:18080
+      ADMIN_INITIAL_PASSWORD: ValidationInitial#2026
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, curl, -f, http://localhost:3001/health]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  frontend:
+    image: pdv-master-frontend:validated
+    ports:
+      - '127.0.0.1:18080:80'
+    depends_on:
+      backend:
+        condition: service_healthy

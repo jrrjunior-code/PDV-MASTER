@@ -1,0 +1,42 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      target: production
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      TRUST_PROXY: 1
+      DATABASE_URL: ${SUPABASE_DATABASE_URL:?Preencha SUPABASE_DATABASE_URL no arquivo privado de ambiente}
+      DATABASE_SSL: "true"
+      DATABASE_SSL_CA_FILE: ${DATABASE_SSL_CA_FILE:-}
+      DATABASE_MAX_CONNECTIONS: ${DATABASE_MAX_CONNECTIONS:-5}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET obrigatorio}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET obrigatorio}
+      CERTIFICATE_ENCRYPTION_KEY: ${CERTIFICATE_ENCRYPTION_KEY:?CERTIFICATE_ENCRYPTION_KEY obrigatoria}
+      CORS_ORIGIN: ${CORS_ORIGIN:?CORS_ORIGIN obrigatorio}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      ACBR_HOST: ${ACBR_HOST:-host.docker.internal}
+      ACBR_PORT: ${ACBR_PORT:-3434}
+      CERTIFICATE_PATH: ${CERTIFICATE_PATH:-/app/certs/nfce_certificate.pfx}
+    volumes:
+      - backend_uploads:/app/uploads
+      - backend_private:/app/private
+      - ./backend/certs:/app/certs:ro
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: /api
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18766:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  backend_uploads:
+  backend_private:

@@ -1,0 +1,76 @@
+# CI mínimo do PDV Master (relatório item 30):
+#  1) typecheck real dos dois workspaces (tsc --noEmit)
+#  2) lint do backend
+#  3) suíte completa de testes (vitest: backend + frontend) com Postgres no ar
+#     (os testes de integração criam e derrubam bancos próprios pdv_*)
+#  4) build das duas imagens de Docker (válido só de compilar — CLI e posto
+#     fiscal rodam na estação do lojista, fora do pipeline)
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_DB: pdv_master
+          POSTGRES_USER: pdv_master_user
+          POSTGRES_PASSWORD: pdv_master_pass
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pdv_master_user -d pdv_master"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      # variáveis que o env.ts exige no boot dos testes (NODE_ENV=test não
+      # exige CERTIFICATE_ENCRYPTION_KEY; os segredos aqui são de teste)
+      DATABASE_HOST: localhost
+      DATABASE_PORT: '5432'
+      DATABASE_NAME: pdv_master
+      DATABASE_USER: pdv_master_user
+      DATABASE_PASSWORD: pdv_master_pass
+      DATABASE_SSL: 'false'
+      JWT_SECRET: ci-jwt-secret-ci-jwt-secret-ci-jwt-secret-ci-jwt-secret-64-chars
+      JWT_REFRESH_SECRET: ci-jwt-refresh-secret-ci-jwt-refresh-secret-ci-jwt-r-64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: Typecheck backend
+        run: npx tsc --noEmit -p backend/tsconfig.json
+
+      - name: Typecheck frontend
+        run: npx tsc --noEmit -p frontend/tsconfig.json
+
+      - name: Lint backend
+        run: npm run lint --workspace backend
+
+      - name: Lint frontend
+        run: npm run lint --workspace frontend
+
+      - name: Testes (backend + frontend)
+        run: npm run test:all
+
+      - name: Build imagem do backend
+        run: docker build -f backend/Dockerfile backend
+
+      - name: Build imagem do frontend
+        run: docker build -t pdv-master-frontend -f frontend/Dockerfile frontend
