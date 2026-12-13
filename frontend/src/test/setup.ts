@@ -1,5 +1,9 @@
 import '@testing-library/jest-dom';
 
+// O jsdom não implementa a abertura e o fechamento nativos de <dialog>.
+HTMLDialogElement.prototype.showModal ??= function () { this.open = true; };
+HTMLDialogElement.prototype.close ??= function () { this.open = false; };
+
 // Mock funcional de Storage: mantém valores reais e ainda permite spying nas chamadas
 const createStorageMock = (): Storage => {
   const store = new Map<string, string>();

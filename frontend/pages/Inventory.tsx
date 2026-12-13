@@ -3,7 +3,7 @@ import { StorageService } from '../services/storageService';
 import { saveNewProduct } from '../services/productService';
 import { CsvService } from '../services/csvService';
 import { IProduct, IKardexEntry, TransactionType } from '../types';
-import { Button, Input, Card, formatCurrency, Badge, ConfirmModal, AlertModal } from '../components/UI';
+import { Button, Input, Card, formatCurrency, Badge, ConfirmModal, AlertModal, ModalOverlay } from '../components/UI';
 import { createPortal } from 'react-dom';
 import { Plus, Search, FileText, ArrowUpRight, ArrowDownLeft, AlertCircle, Download, Upload, FileSpreadsheet, Printer, X, Trash2, Tag, Eye, ChevronLeft } from 'lucide-react';
 import { GeminiService } from '../services/geminiService';
@@ -359,7 +359,7 @@ export const Inventory: React.FC = () => {
 
             {/* Import/Export Modal */}
             {showImportModal && (
-                <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+                <ModalOverlay label="Importar produtos" onClose={() => setShowImportModal(false)} className="bg-black/50">
                     <div className="bg-white rounded-xl w-full max-w-lg p-6">
                         <h3 className="text-xl font-bold mb-2">Importar/Exportar Produtos</h3>
                         <p className="text-sm text-slate-500 mb-6">Use planilhas (Excel/CSV) para gerenciar seu estoque em massa.</p>
@@ -397,12 +397,12 @@ export const Inventory: React.FC = () => {
                             <Button onClick={() => setShowImportModal(false)}>Fechar</Button>
                         </div>
                     </div>
-                </div>
+                </ModalOverlay>
             )}
 
             {/* Improved Label Printing Modal with Preview */}
             {showLabelModal && (
-                <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+                <ModalOverlay label="Gerador de Etiquetas" onClose={() => setShowLabelModal(false)} className="bg-black/50">
                     <div className="bg-white rounded-xl w-full max-w-6xl h-[90vh] flex flex-col shadow-2xl overflow-hidden">
                         <div className="p-5 border-b border-slate-200 bg-slate-50 flex justify-between items-center shrink-0">
                             <div>
@@ -603,7 +603,7 @@ export const Inventory: React.FC = () => {
                             )}
                         </div>
                     </div>
-                </div>
+                </ModalOverlay>
             )}
 
             {/* Hidden Printable Area using React Portal */}
@@ -647,7 +647,7 @@ export const Inventory: React.FC = () => {
 
             {/* Add/Edit Product Modal */}
             {showAddModal && (
-                <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+                <ModalOverlay label="Cadastro de Produto" onClose={() => setShowAddModal(false)} className="bg-black/50">
                     <div className="bg-white rounded-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto">
                         <div className="p-6 border-b border-slate-100 flex justify-between">
                             <h3 className="text-xl font-bold">Cadastro de Produto</h3>
@@ -741,7 +741,7 @@ export const Inventory: React.FC = () => {
                             <Button onClick={saveProduct}>Salvar Produto</Button>
                         </div>
                     </div>
-                </div>
+                </ModalOverlay>
             )}
 
             {showNfeModal && <ImportNfeModal

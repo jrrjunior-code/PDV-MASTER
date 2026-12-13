@@ -81,7 +81,7 @@ export const ImportNfeModal: React.FC<ImportNfeModalProps> = ({ isOpen, onClose,
     };
 
     return (
-        <ModalOverlay>
+        <ModalOverlay label="Importar NF-e" onClose={onClose}>
             <div className="bg-white rounded-[2.5rem] w-full max-w-4xl max-h-[90vh] overflow-hidden flex flex-col shadow-2xl">
                 {/* Header */}
                 <div className="p-8 border-b border-slate-100 flex justify-between items-center bg-slate-50">

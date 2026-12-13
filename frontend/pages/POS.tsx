@@ -4,7 +4,7 @@ import { Search, CreditCard, CheckCircle, Wifi, WifiOff, RefreshCcw, Home, User,
 
 import { StorageService } from '../services/storageService';
 import { IProduct, ICustomer, ISettings, ISale } from '../types';
-import { formatCurrency, Button, Input, ConfirmModal, AlertModal } from '../components/UI';
+import { formatCurrency, Button, Input, ConfirmModal, AlertModal, ModalOverlay } from '../components/UI';
 import { PixService } from '../services/pixService';
 import { apiService } from '../services/apiService';
 import QRCode from 'qrcode';
@@ -642,21 +642,21 @@ export const POS: React.FC = () => {
                 <div className="w-full md:w-1/2 flex flex-col bg-slate-50 relative border-l border-slate-300">
 
                     {/* 1. TOP BAR */}
-                    <div className="h-16 bg-white/80 backdrop-blur-md border-b border-slate-200 flex items-center justify-between px-8 z-10 shadow-sm shrink-0">
+                    <div className="h-16 bg-white/80 backdrop-blur-md border-b border-slate-200 flex items-center justify-between px-3 sm:px-8 z-10 shadow-sm shrink-0">
                         <div className="flex items-center gap-4">
                             <div className={`p-3 rounded-2xl shadow-sm transition-all duration-300 ${selectedCustomer ? 'bg-blue-600 text-white rotate-3' : 'bg-slate-100 text-slate-400'}`}>
                                 <User size={24} />
                             </div>
                             <div>
                                 <p className="text-[10px] font-black uppercase text-slate-400 tracking-[0.15em] mb-0.5">Cliente Identificado</p>
-                                <p className={`font-black text-xl leading-none truncate max-w-[250px] transition-colors ${selectedCustomer ? 'text-slate-800' : 'text-slate-300'}`}>
+                                <p className={`font-black text-sm sm:text-xl leading-none truncate max-w-[38vw] sm:max-w-[250px] transition-colors ${selectedCustomer ? 'text-slate-800' : 'text-slate-300'}`}>
                                     {selectedCustomer ? selectedCustomer.name : 'CONSUMIDOR FINAL'}
                                 </p>
                             </div>
                         </div>
                         <button
                             onClick={() => { setCustomerSearch(''); setDocumentMatches([]); setActiveModal('CUSTOMER'); }}
-                            className="group flex items-center gap-2 px-5 py-2.5 bg-slate-900 hover:bg-blue-600 text-white rounded-xl text-xs font-black uppercase tracking-widest transition-all shadow-lg hover:shadow-blue-200 active:scale-95"
+                            className="group flex items-center gap-2 px-2 sm:px-5 py-2.5 bg-slate-900 hover:bg-blue-600 text-white rounded-xl text-xs font-black uppercase tracking-widest transition-all shadow-lg hover:shadow-blue-200 active:scale-95"
                         >
                             <span>Trocar</span>
                             <span className="bg-white/20 px-1.5 py-0.5 rounded text-[10px] group-hover:bg-white/30">F2</span>
@@ -782,16 +782,16 @@ export const POS: React.FC = () => {
             </div>
 
             {/* FOOTER SHORTCUTS */}
-            <div className="bg-slate-900 border-t border-white/5 py-2 flex justify-center gap-8 text-[9px] uppercase font-black text-slate-400 tracking-[0.2em] shrink-0 overflow-x-auto">
+            <div className="bg-slate-900 border-t border-white/5 grid grid-cols-4 md:grid-cols-7 text-[9px] uppercase font-black text-slate-400 xl:tracking-[0.2em] shrink-0">
 {[
                     { k: 'F1', l: 'Busca' }, { k: 'F2', l: 'Cliente' }, { k: 'F5', l: 'Pagamento' },
                     { k: 'F9', l: 'Dinheiro' }, { k: 'F8', l: 'Cancela Item' }, { k: 'F10', l: 'Menu' }, { k: 'ESC', l: 'Voltar' }
                 ].map(s => (
                     <button
                         key={s.k}
-                        className="flex items-center gap-3 cursor-pointer hover:text-white transition-all transform hover:scale-105 active:scale-95 whitespace-nowrap group"
+                        className="flex flex-col xl:flex-row items-center justify-center gap-1 xl:gap-3 py-1 xl:py-2 min-h-11 hover:text-white whitespace-nowrap group"
                         onClick={() => {
-                            const key = s.k === 'Busca' ? 'F1' : s.k === 'Voltar' ? 'Escape' : s.k.split(' ')[0];
+                            const key = s.k === 'ESC' ? 'Escape' : s.k;
                             window.dispatchEvent(new KeyboardEvent('keydown', { key }));
                         }}
                     >
@@ -1255,19 +1255,19 @@ export const POS: React.FC = () => {
             {/* CUSTOMER MODAL */}
             {
                 activeModal === 'CUSTOMER' && (
-                    <div className="fixed inset-0 bg-slate-950/90 z-50 flex items-center justify-center p-6 backdrop-blur-xl animate-fadeIn">
-                        <div className="bg-white rounded-[3rem] w-full max-w-2xl p-10 shadow-[0_50px_150px_rgba(0,0,0,0.5)] animate-scaleIn border border-white/20">
+                    <ModalOverlay label="Identificar Cliente" onClose={() => setActiveModal('NONE')}>
+                        <div className="bg-white rounded-[3rem] w-full max-w-2xl p-5 sm:p-10 shadow-[0_50px_150px_rgba(0,0,0,0.5)] animate-scaleIn border border-white/20">
                             <div className="flex items-center gap-5 mb-10">
-                                <div className="p-5 bg-blue-600 text-white rounded-[2rem] shadow-lg shadow-blue-100">
+                                <div className="hidden sm:block p-5 bg-blue-600 text-white rounded-[2rem] shadow-lg shadow-blue-100">
                                     <User size={32} />
                                 </div>
                                 <div>
-                                    <h3 className="text-3xl font-black text-slate-900 tracking-tight">Identificar Cliente</h3>
+                                    <h3 className="text-xl sm:text-3xl font-black text-slate-900 tracking-tight">Identificar Cliente</h3>
                                     <p className="text-slate-400 font-bold uppercase tracking-widest text-[10px] mt-1">Vincule um cliente à venda atual</p>
                                 </div>
                             </div>
 
-                            <Input autoFocus aria-label="Buscar cliente" placeholder="Buscar cliente por nome ou documento"
+                            <Input data-initial-focus aria-label="Buscar cliente" placeholder="Buscar cliente por nome ou documento"
                                 value={customerSearch} onChange={event => { setDocumentMatches([]); setCustomerSearch(event.target.value); }} />
                             {customerTerm.length >= 2 && matchingCustomers.length === 0 && (
                                 <p className="mt-3 text-sm text-slate-500">Nenhum cliente encontrado.</p>
@@ -1309,76 +1309,76 @@ export const POS: React.FC = () => {
                                 Cancelar Operação
                             </button>
                         </div>
-                    </div>
+                    </ModalOverlay>
                 )
             }
 
             {/* MENU MODAL */}
             {
                 activeModal === 'MENU' && (
-                    <div className="fixed inset-0 bg-slate-950/90 z-50 flex items-center justify-center p-6 backdrop-blur-xl animate-fadeIn">
-                        <div className="bg-white rounded-[3rem] w-full max-w-4xl p-12 shadow-[0_50px_150px_rgba(0,0,0,0.5)] animate-scaleIn border border-white/20">
-                            <div className="flex items-center justify-between mb-12">
+                    <ModalOverlay label="Menu de Funções" onClose={() => setActiveModal('NONE')}>
+                        <div className="bg-white rounded-[3rem] w-full max-w-4xl p-4 sm:p-8 shadow-[0_50px_150px_rgba(0,0,0,0.5)] animate-scaleIn border border-white/20">
+                            <div className="flex items-center justify-between mb-5">
                                 <div className="flex items-center gap-5">
-                                    <div className="p-5 bg-slate-900 text-white rounded-[2rem] shadow-xl">
+                                    <div className="hidden sm:block p-5 bg-slate-900 text-white rounded-[2rem] shadow-xl">
                                         <Menu size={32} />
                                     </div>
                                     <div>
-                                        <h3 className="text-3xl font-black text-slate-900 tracking-tight">Menu de Funções</h3>
+                                        <h3 className="text-xl sm:text-3xl font-black text-slate-900 tracking-tight">Menu de Funções</h3>
                                         <p className="text-slate-400 font-bold uppercase tracking-widest text-[10px] mt-1">Acesso rápido às operações do sistema</p>
                                     </div>
                                 </div>
-                                <button onClick={() => setActiveModal('NONE')} className="p-4 hover:bg-slate-100 rounded-2xl transition-colors text-slate-400 hover:text-slate-900">
+                                <button onClick={() => setActiveModal('NONE')} aria-label="Fechar menu" className="p-2 hover:bg-slate-100 rounded-2xl transition-colors text-slate-400 hover:text-slate-900">
                                     <X size={32} />
                                 </button>
-                                <div className="grid grid-cols-3 gap-6 mb-12">
-                                    {[
-                                        { label: 'Suprimento', icon: <PlusCircle size={32} />, color: 'emerald', action: () => { setActiveModal('NONE'); cashRegister.openGenericModal('SUPRIMENTO'); } },
-                                        { label: 'Sangria', icon: <MinusCircle size={32} />, color: 'red', action: () => { setActiveModal('NONE'); cashRegister.openGenericModal('SANGRIA'); } },
-                                        { label: 'Fechar Caixa', icon: <Lock size={32} />, color: 'slate', action: () => { setActiveModal('NONE'); setShowClosingDetails(false); void cashRegister.closeRegister(); } },
-                                        { label: 'Limpar Carrinho', icon: <Trash2 size={32} />, color: 'orange', action: () => { cartControl.clearCart(); setActiveModal('NONE'); } },
-                                        { label: 'Último Cupom', icon: <History size={32} />, color: 'blue', action: () => { if (lastSale) { setPrintType('SALE'); setActiveModal('PRINT_RECEIPT'); } else { showAlert('Nenhuma venda realizada nesta sessão.', 'Aviso', 'info'); } } },
-                                        ...(cashRegister.closedRegisterData ? [{ label: 'Comprovante de Fechamento', icon: <Printer size={32} />, color: 'blue', action: () => { setPrintType('CLOSING'); setActiveModal('PRINT_RECEIPT'); } }] : []),
-                                        { label: 'Configurações', icon: <SettingsIcon size={32} />, color: 'purple', action: () => window.location.href = '/settings' }
-                                    ].map(item => (
-                                        <button
-                                            key={item.label}
-                                            onClick={item.action}
-                                            className="p-8 bg-slate-50 hover:bg-white border-2 border-transparent hover:border-slate-200 rounded-[2.5rem] flex flex-col items-center justify-center gap-4 transition-all duration-300 group hover:shadow-2xl transform hover:-translate-y-2"
-                                        >
-                                            <div className={`p-5 rounded-3xl group-hover:scale-110 transition-transform duration-300 ${item.color === 'emerald' ? 'bg-emerald-50 text-emerald-600' :
-                                                item.color === 'red' ? 'bg-red-50 text-red-600' :
-                                                    item.color === 'slate' ? 'bg-slate-100 text-slate-600' :
-                                                        item.color === 'orange' ? 'bg-orange-50 text-orange-600' :
-                                                            item.color === 'blue' ? 'bg-blue-50 text-blue-600' :
-                                                                'bg-purple-50 text-purple-600'
-                                                }`}>
-                                                {item.icon}
-                                            </div>
-                                            <span className="font-black text-sm text-slate-800 uppercase tracking-widest">{item.label}</span>
-                                        </button>
-                                    ))}
-                                </div>
-
-                                <div className="bg-slate-900 rounded-[2rem] p-8 flex justify-end text-white">
-                                    <button onClick={() => window.location.href = '/'} className="px-8 py-4 bg-white/10 hover:bg-red-500 text-white rounded-2xl font-black uppercase tracking-widest text-xs transition-all active:scale-95">
-                                        Sair do PDV
+                            </div>
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-4">
+                                {[
+                                    { label: 'Suprimento', icon: <PlusCircle size={32} />, color: 'emerald', action: () => { setActiveModal('NONE'); cashRegister.openGenericModal('SUPRIMENTO'); } },
+                                    { label: 'Sangria', icon: <MinusCircle size={32} />, color: 'red', action: () => { setActiveModal('NONE'); cashRegister.openGenericModal('SANGRIA'); } },
+                                    { label: 'Fechar Caixa', icon: <Lock size={32} />, color: 'slate', action: () => { setActiveModal('NONE'); setShowClosingDetails(false); void cashRegister.closeRegister(); } },
+                                    { label: 'Limpar Carrinho', icon: <Trash2 size={32} />, color: 'orange', action: () => { cartControl.clearCart(); setActiveModal('NONE'); } },
+                                    { label: 'Último Cupom', icon: <History size={32} />, color: 'blue', action: () => { if (lastSale) { setPrintType('SALE'); setActiveModal('PRINT_RECEIPT'); } else { showAlert('Nenhuma venda realizada nesta sessão.', 'Aviso', 'info'); } } },
+                                    ...(cashRegister.closedRegisterData ? [{ label: 'Comprovante de Fechamento', icon: <Printer size={32} />, color: 'blue', action: () => { setPrintType('CLOSING'); setActiveModal('PRINT_RECEIPT'); } }] : []),
+                                    { label: 'Configurações', icon: <SettingsIcon size={32} />, color: 'purple', action: () => window.location.href = '/settings' }
+                                ].map(item => (
+                                    <button
+                                        key={item.label}
+                                        onClick={item.action}
+                                        className="min-w-0 p-2 sm:p-4 bg-slate-50 hover:bg-white border-2 border-transparent hover:border-slate-200 rounded-[2.5rem] flex flex-col items-center justify-center gap-4 transition-all duration-300 group hover:shadow-2xl transform hover:-translate-y-2"
+                                    >
+                                        <div className={`p-2 sm:p-4 rounded-3xl group-hover:scale-110 transition-transform duration-300 ${item.color === 'emerald' ? 'bg-emerald-50 text-emerald-600' :
+                                            item.color === 'red' ? 'bg-red-50 text-red-600' :
+                                                item.color === 'slate' ? 'bg-slate-100 text-slate-600' :
+                                                    item.color === 'orange' ? 'bg-orange-50 text-orange-600' :
+                                                        item.color === 'blue' ? 'bg-blue-50 text-blue-600' :
+                                                            'bg-purple-50 text-purple-600'
+                                            }`}>
+                                            {item.icon}
+                                        </div>
+                                        <span className="font-black text-xs sm:text-sm break-words max-w-full text-slate-800 uppercase">{item.label}</span>
                                     </button>
-                                </div>
+                                ))}
+                            </div>
+
+                            <div className="bg-slate-900 rounded-[2rem] p-2 flex justify-center text-white">
+                                <button onClick={() => window.location.href = '/'} className="px-8 py-4 bg-white/10 hover:bg-red-500 text-white rounded-2xl font-black uppercase tracking-widest text-xs transition-all active:scale-95">
+                                    Sair do PDV
+                                </button>
                             </div>
                         </div>
-                    </div>
+                    </ModalOverlay>
                 )
             }
 
             {/* GENERIC CASH MODAL (SANGRIA / SUPRIMENTO) */}
             {
                 cashRegister.modal === 'GENERIC' && (
-                    <div className="fixed inset-0 bg-slate-950/90 z-[60] flex items-center justify-center p-6 backdrop-blur-xl animate-fadeIn">
+                    <ModalOverlay label={cashRegister.genericType} onClose={cashRegister.closeGenericModal}>
                         <div className="bg-white rounded-[3rem] w-full max-w-xl shadow-[0_50px_150px_rgba(0,0,0,0.5)] animate-scaleIn overflow-hidden border border-white/20">
-                            <div className={`p-10 flex justify-between items-center border-b border-slate-100 ${cashRegister.genericType === 'SUPRIMENTO' ? 'bg-emerald-50/50' : 'bg-red-50/50'}`}>
+                            <div className={`p-4 sm:p-8 flex justify-between items-center border-b border-slate-100 ${cashRegister.genericType === 'SUPRIMENTO' ? 'bg-emerald-50/50' : 'bg-red-50/50'}`}>
                                 <div className="flex items-center gap-5">
-                                    <div className={`p-4 rounded-3xl text-white shadow-lg rotate-3 ${cashRegister.genericType === 'SUPRIMENTO' ? 'bg-emerald-500 shadow-emerald-100' : 'bg-red-500 shadow-red-100'}`}>
+                                    <div className={`hidden sm:block p-4 rounded-3xl text-white shadow-lg rotate-3 ${cashRegister.genericType === 'SUPRIMENTO' ? 'bg-emerald-500 shadow-emerald-100' : 'bg-red-500 shadow-red-100'}`}>
                                         {cashRegister.genericType === 'SUPRIMENTO' ? <PlusCircle size={28} /> : <MinusCircle size={28} />}
                                     </div>
                                     <div>
@@ -1386,21 +1386,21 @@ export const POS: React.FC = () => {
                                         <p className="text-xs text-slate-400 font-bold uppercase tracking-widest mt-1">Movimentação manual de caixa</p>
                                     </div>
                                 </div>
-                                <button onClick={cashRegister.closeGenericModal} className="p-3 hover:bg-white rounded-2xl transition-colors text-slate-400 hover:text-slate-900 shadow-sm">
+                                <button aria-label="Fechar movimentação" onClick={cashRegister.closeGenericModal} className="p-3 hover:bg-white rounded-2xl transition-colors text-slate-400 hover:text-slate-900 shadow-sm">
                                     <X size={24} />
                                 </button>
                             </div>
 
-                            <div className="p-12 space-y-10">
+                            <div className="p-5 sm:p-10 space-y-5 sm:space-y-8">
                                 <div>
                                     <label className="block text-slate-400 font-black mb-4 text-[10px] uppercase tracking-[0.3em] text-center">Valor da Operação (R$)</label>
                                     <div className="relative max-w-xs mx-auto">
                                         <input
-                                            autoFocus
+                                            data-initial-focus
                                             type="number"
                                             value={cashRegister.genericValue}
                                             onChange={e => cashRegister.setGenericValue(e.target.value)}
-                                            className="w-full text-center text-5xl py-6 font-black border-none bg-slate-50 focus:ring-0 text-slate-900 rounded-[2rem] shadow-inner placeholder-slate-200"
+                                            className="w-full text-center text-4xl sm:text-5xl py-4 font-black border-none bg-slate-50 focus:ring-0 text-slate-900 rounded-[2rem] shadow-inner placeholder-slate-200"
                                             placeholder="0,00"
                                         />
                                         <div className={`absolute -bottom-2 left-1/2 -translate-x-1/2 w-24 h-1 rounded-full shadow-lg ${cashRegister.genericType === 'SUPRIMENTO' ? 'bg-emerald-500 shadow-emerald-200' : 'bg-red-500 shadow-red-200'}`}></div>
@@ -1420,13 +1420,13 @@ export const POS: React.FC = () => {
                                 <button
                                     onClick={cashRegister.handleGenericAction}
                                     disabled={!cashRegister.genericValue || parseFloat(cashRegister.genericValue) <= 0}
-                                    className={`w-full py-6 text-xl font-black shadow-2xl text-white rounded-3xl transition-all transform hover:-translate-y-1 active:scale-95 uppercase tracking-widest disabled:opacity-20 ${cashRegister.genericType === 'SUPRIMENTO' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-red-600 hover:bg-red-700'}`}
+                                    className={`w-full py-4 text-sm sm:text-xl font-black shadow-2xl text-white rounded-3xl transition-all transform hover:-translate-y-1 active:scale-95 uppercase tracking-widest disabled:opacity-20 ${cashRegister.genericType === 'SUPRIMENTO' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-red-600 hover:bg-red-700'}`}
                                 >
                                     Confirmar {cashRegister.genericType}
                                 </button>
                             </div>
                         </div>
-                    </div>
+                    </ModalOverlay>
                 )
             }
         </div>

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { StorageService } from '../services/storageService';
 import { IFinancialRecord } from '../types';
-import { Button, Input, Card, formatCurrency, Badge } from '../components/UI';
+import { Button, Input, Card, formatCurrency, Badge, ModalOverlay } from '../components/UI';
 import { ArrowUpCircle, ArrowDownCircle, Plus, Filter } from 'lucide-react';
 
 export const Finance: React.FC = () => {
@@ -149,7 +149,7 @@ export const Finance: React.FC = () => {
             )}
 
             {showModal && (
-                <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+                <ModalOverlay label="Novo Lançamento" onClose={() => setShowModal(false)} className="bg-black/50">
                     <div className="bg-white rounded-xl w-full max-w-lg p-6">
                         <h3 className="text-xl font-bold mb-4">Novo Lançamento</h3>
                         <div className="space-y-4">
@@ -184,7 +184,7 @@ export const Finance: React.FC = () => {
                             <Button onClick={handleSave}>Salvar</Button>
                         </div>
                     </div>
-                </div>
+                </ModalOverlay>
             )}
         </div>
     );

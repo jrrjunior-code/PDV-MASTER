@@ -3,6 +3,26 @@
 @tailwind components;
 @tailwind utilities;
 
+body:has(dialog.pdv-dialog[open]) {
+  overflow: hidden;
+}
+
+.pdv-dialog[open] {
+  display: flex;
+  overscroll-behavior: contain;
+}
+
+.pdv-dialog::backdrop {
+  background: transparent;
+}
+
+/* Margens automáticas centralizam o painel sem cortar o topo em telas baixas. */
+.pdv-dialog > :first-child {
+  margin: auto;
+  flex: none;
+  min-width: 0;
+}
+
 /* Impressão de relatórios e cupons (relatório item 21): apenas o conteúdo
    dentro de #printable-area vai para o papel; o restante da UI (sidebar,
    botões, modais) fica oculto. */

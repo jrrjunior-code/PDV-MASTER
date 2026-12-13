@@ -53,11 +53,46 @@ export const formatCurrency = (val: any) => {
 
 /* --- New Modal Components --- */
 
-export const ModalOverlay: React.FC<{ children: React.ReactNode }> = ({ children }) => (
-  <div className="fixed inset-0 bg-slate-950/80 z-[60] flex items-center justify-center p-6 backdrop-blur-xl animate-fadeIn">
-    {children}
-  </div>
-);
+export const ModalOverlay: React.FC<{
+  children: React.ReactNode;
+  onClose: () => void;
+  label: string;
+  className?: string;
+}> = ({ children, onClose, label, className = 'bg-slate-950/80 backdrop-blur-xl' }) => {
+  const ref = React.useRef<HTMLDialogElement>(null);
+
+  React.useLayoutEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    // React aplica autoFocus antes de o diálogo entrar na camada superior.
+    dialog.querySelector<HTMLElement>('[data-initial-focus]')?.focus();
+    return () => dialog.close();
+  }, []);
+
+  const handleTab = (event: React.KeyboardEvent<HTMLDialogElement>) => {
+    if (event.key !== 'Tab') return;
+    const dialog: HTMLDialogElement = event.currentTarget;
+    const controls = Array.from(dialog.querySelectorAll<HTMLElement>(
+      'button, input, select, textarea, a[href], [tabindex]'
+    )).filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length);
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    // O navegador pode focar primeiro uma região rolável sem tabindex.
+    if (!first || !controls.some(el => el === document.activeElement) ||
+        document.activeElement === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    }
+  };
+
+  return (
+    <dialog ref={ref} aria-label={label} onKeyDown={handleTab}
+      onCancel={event => { event.preventDefault(); onClose(); }}
+      className={`pdv-dialog fixed inset-0 m-0 h-full w-full max-h-none max-w-none overflow-auto border-0 p-3 sm:p-4 text-inherit ${className}`}>
+      {children}
+    </dialog>
+  );
+};
 
 export const ConfirmModal: React.FC<{
   isOpen: boolean;
@@ -71,7 +106,7 @@ export const ConfirmModal: React.FC<{
 }> = ({ isOpen, onClose, onConfirm, title, message, confirmText = 'Confirmar', cancelText = 'Cancelar', variant = 'primary' }) => {
   if (!isOpen) return null;
   return (
-    <ModalOverlay>
+    <ModalOverlay label={title} onClose={onClose}>
       <div className="bg-white rounded-[2.5rem] w-full max-w-md p-10 shadow-[0_30px_100px_rgba(0,0,0,0.4)] animate-scaleIn border border-white/20">
         <h3 className="text-2xl font-black text-slate-900 mb-3 tracking-tight">{title}</h3>
         <p className="text-slate-500 mb-10 leading-relaxed font-medium">{message}</p>
@@ -100,7 +135,7 @@ export const AlertModal: React.FC<{
   const defaultTitle = type === 'error' ? 'Ops! Algo deu errado' : type === 'success' ? 'Sucesso!' : 'Atenção';
 
   return (
-    <ModalOverlay>
+    <ModalOverlay label={title} onClose={onClose}>
       <div className="bg-white rounded-[2.5rem] w-full max-w-md p-10 shadow-[0_30px_100px_rgba(0,0,0,0.4)] animate-scaleIn border border-white/20 text-center">
         <div className={`w-20 h-20 rounded-[2rem] flex items-center justify-center mx-auto mb-6 ${type === 'error' ? 'bg-red-50 text-red-500' : type === 'success' ? 'bg-emerald-50 text-emerald-500' : 'bg-blue-50 text-blue-500'}`}>
           {type === 'error' ? (

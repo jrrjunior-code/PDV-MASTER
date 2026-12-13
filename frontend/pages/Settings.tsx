@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { StorageService } from '../services/storageService';
 import { ISettings, IAuditLog } from '../types';
-import { Button, Input, Card, AlertModal, Badge, ConfirmModal } from '../components/UI';
+import { Button, Input, Card, AlertModal, Badge, ConfirmModal, ModalOverlay } from '../components/UI';
 import { Building2, FileCheck, CreditCard, Palette, Save, Upload, Trash2, Image as ImageIcon, Users, UserPlus, Pencil, Shield, AlertTriangle, Search, Zap, KeyRound, FileLock } from 'lucide-react';
 import { apiService } from '../services/apiService';
 import { AuditService } from '../services/auditService'; // Import Audit
@@ -643,7 +643,7 @@ export const Settings: React.FC = () => {
 
             {/* User Modal */}
             {showUserModal && (
-                <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+                <ModalOverlay label={editingUser ? "Editar Usuário" : "Novo Usuário"} onClose={() => setShowUserModal(false)} className="bg-black/50">
                     <div className="bg-white rounded-xl w-full max-w-md p-6 shadow-2xl animate-scaleIn">
                         <h3 className="text-xl font-bold text-slate-800 mb-6 flex items-center gap-2">
                             {editingUser ? <Pencil size={20} /> : <UserPlus size={20} />}
@@ -702,7 +702,7 @@ export const Settings: React.FC = () => {
                             <Button onClick={handleSaveUser}>Salvar Usuário</Button>
                         </div>
                     </div>
-                </div>
+                </ModalOverlay>
             )}
         </div>
     );

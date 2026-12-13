@@ -21,6 +21,21 @@ vi.mock('../services/storageService', () => ({
 }));
 
 describe('Privacidade na tela de caixa', () => {
+    it('cancela a identificação e a movimentação pelo evento nativo do diálogo', async () => {
+        vi.mocked(StorageService.getCurrentRegister).mockResolvedValueOnce(null);
+        render(<MemoryRouter><POS /></MemoryRouter>);
+        await screen.findByPlaceholderText(/Digitar código ou nome/);
+        fireEvent.keyDown(window, { key: 'F2' });
+        expect(screen.getByRole('textbox', { name: 'Buscar cliente' })).toHaveFocus();
+        fireEvent(screen.getByRole('dialog'), new Event('cancel', { cancelable: true }));
+        expect(screen.queryByRole('dialog')).toBeNull();
+        fireEvent.keyDown(window, { key: 'F10' });
+        fireEvent.click(screen.getByRole('button', { name: 'Sangria' }));
+        expect(screen.getByRole('spinbutton')).toHaveFocus();
+        fireEvent(screen.getByRole('dialog'), new Event('cancel', { cancelable: true }));
+        expect(screen.queryByRole('dialog')).toBeNull();
+    });
+
     it('abre o caixa sob solicitação e só mostra clientes após uma busca', async () => {
         vi.mocked(StorageService.getCurrentRegister).mockResolvedValueOnce(null);
         render(<MemoryRouter><POS /></MemoryRouter>);

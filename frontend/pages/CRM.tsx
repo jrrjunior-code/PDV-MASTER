@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { StorageService } from '../services/storageService';
 import { GeminiService } from '../services/geminiService';
 import { ICustomer, ISale } from '../types';
-import { Button, Input, Card, formatCurrency, Badge } from '../components/UI';
+import { Button, Input, Card, formatCurrency, Badge, ModalOverlay } from '../components/UI';
 import { Plus, Search, User, Mail, Phone, MapPin, Sparkles } from 'lucide-react';
 
 export const CRM: React.FC = () => {
@@ -115,7 +115,7 @@ export const CRM: React.FC = () => {
       </div>
 
       {showModal && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+        <ModalOverlay label="Cadastrar Cliente" onClose={() => setShowModal(false)} className="bg-black/50">
           <div className="bg-white rounded-xl w-full max-w-lg p-6">
             <h3 className="text-xl font-bold mb-4">Cadastrar Cliente</h3>
             <div className="space-y-4">
@@ -133,7 +133,7 @@ export const CRM: React.FC = () => {
               <Button onClick={handleSave}>Salvar Cliente</Button>
             </div>
           </div>
-        </div>
+        </ModalOverlay>
       )}
     </div>
   );
