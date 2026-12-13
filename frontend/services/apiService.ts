@@ -1,11 +1,18 @@
 import OfflineCacheService from './offlineCacheService';
 
-// Determina a URL da API baseado na configuração
+// Determina a URL da API baseado na configuração.
+// No deploy (Worker/nginx) o próprio host serve /api, então o padrão é a
+// origem da página. Só o servidor de desenvolvimento do Vite fala com o
+// backend local em :3001.
 const getApiBaseUrl = (): string => {
-    if (import.meta.env.VITE_API_URL) {
-        return import.meta.env.VITE_API_URL;
+    const configured = import.meta.env.VITE_API_URL;
+    if (configured) {
+        return configured;
     }
-    return 'http://localhost:3001/api';
+    if (import.meta.env.DEV) {
+        return 'http://localhost:3001/api';
+    }
+    return `${window.location.origin}/api`;
 };
 
 const API_BASE_URL = getApiBaseUrl();
