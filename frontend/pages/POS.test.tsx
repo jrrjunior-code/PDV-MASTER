@@ -18,6 +18,11 @@ vi.mock('../services/storageService', () => ({
         getProducts: async () => [product],
         getCustomers: async () => [customer],
         createSale: vi.fn(async sale => sale),
+        closeRegister: vi.fn(async () => ({
+            id: 'caixa', status: 'CLOSED', operatorId: 'operador',
+            openingBalance: 20, currentBalance: 40, finalCount: 40, difference: 0,
+            openedAt: '2026-01-01T00:00:00Z', closedAt: '2026-01-01T01:00:00Z',
+        })),
     },
 }));
 
@@ -102,6 +107,35 @@ describe('Privacidade na tela de caixa', () => {
         expect(screen.getByText(/Diferença:/)).toHaveTextContent(/-R\$\s*1,50/);
         fireEvent.click(screen.getByRole('button', { name: 'Ocultar resumo do caixa' }));
         expect(screen.queryByText('Fundo de Abertura')).not.toBeInTheDocument();
+    });
+
+    it('bloqueia o PDV depois de fechar o caixa até abrir um novo', async () => {
+        HTMLElement.prototype.scrollIntoView = vi.fn();
+        vi.mocked(StorageService.getCurrentRegister).mockResolvedValueOnce({
+            id: 'caixa', status: 'OPEN', operatorId: 'operador',
+            openingBalance: 20, currentBalance: 40, openedAt: '2026-01-01T00:00:00Z',
+        });
+        render(<MemoryRouter><POS /></MemoryRouter>);
+
+        const search = await screen.findByPlaceholderText(/Digitar código ou nome/);
+        fireEvent.change(search, { target: { value: 'Café' } });
+        fireEvent.click(screen.getByRole('button', { name: /Café Especial/ }));
+
+        fireEvent.keyDown(window, { key: 'F10' });
+        fireEvent.click(screen.getByRole('button', { name: 'Fechar Caixa' }));
+        await screen.findByText('Fechamento de Caixa');
+        fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '40' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Confirmar Fechamento' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Confirmar' }));
+
+        expect(await screen.findByText('Caixa encerrado')).toBeInTheDocument();
+        expect(StorageService.closeRegister).toHaveBeenCalledWith('caixa', 40);
+        expect(screen.queryByPlaceholderText(/Digitar código ou nome/)).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Finalizar Venda/ })).not.toBeInTheDocument();
+        expect(screen.queryByText('Café Especial')).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Abrir novo caixa' }));
+        expect(screen.getByText('Abertura de Caixa')).toBeInTheDocument();
     });
 
     it('aplica descontos decimais, confere o troco e limpa o próximo carrinho', async () => {

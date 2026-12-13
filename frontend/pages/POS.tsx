@@ -44,6 +44,8 @@ export const POS: React.FC = () => {
     // Custom hooks for complex logic
     const cartControl = useCart();
     const cashRegister = useCashRegister();
+    // Turno encerrado nesta sessão: o PDV fica bloqueado até abrir um novo caixa.
+    const shiftClosed = !cashRegister.register && !!cashRegister.closedRegisterData;
 
     // State for modals managed by this component
     const [activeModal, setActiveModal] = useState<POSModal>('NONE');
@@ -87,7 +89,7 @@ export const POS: React.FC = () => {
 
         loadData();
 
-        if (cashRegister.modal === 'NONE') {
+        if (cashRegister.modal === 'NONE' && !shiftClosed) {
             searchInputRef.current?.focus();
         }
 
@@ -99,7 +101,7 @@ export const POS: React.FC = () => {
             window.removeEventListener('online', updateOnlineStatus);
             window.removeEventListener('offline', updateOnlineStatus);
         };
-    }, [cashRegister.modal]);
+    }, [cashRegister.modal, shiftClosed]);
 
     useEffect(() => {
         if (activeModal !== 'CUSTOMER' || !isDocumentSearch) return;
@@ -346,8 +348,18 @@ export const POS: React.FC = () => {
         }
         try {
             const closedReg = await cashRegister.executeCloseRegister();
-            if (closedReg) setSaleNotice('Caixa encerrado.');
-            if (!closedReg) showAlert('Informe o valor contado na gaveta.');
+            if (!closedReg) {
+                showAlert('Informe o valor contado na gaveta.');
+                return;
+            }
+            // O turno terminou: o PDV não pode continuar "aberto" com o
+            // carrinho anterior nem recebendo novos itens.
+            cartControl.clearCart();
+            setSelectedCustomer(null);
+            setSearch('');
+            setSuggestions([]);
+            setActiveModal('NONE');
+            setSaleNotice('Caixa encerrado.');
         } catch (error) {
             showAlert(error instanceof Error ? error.message : 'Falha ao fechar o caixa.', 'Erro', 'error');
         }
@@ -372,7 +384,7 @@ export const POS: React.FC = () => {
     // Keyboard Shortcuts
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
-            if (cashRegister.modal !== 'NONE' || activeModal !== 'NONE' || confirmState.isOpen || alertState.isOpen) return;
+            if (shiftClosed || cashRegister.modal !== 'NONE' || activeModal !== 'NONE' || confirmState.isOpen || alertState.isOpen) return;
 
             switch (e.key) {
                 case 'F1':
@@ -422,7 +434,7 @@ export const POS: React.FC = () => {
 
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [activeModal, cashRegister.modal, cashRegister.register, cartControl.cart.length, cartControl.total, suggestions, confirmState.isOpen, alertState.isOpen, paymentSubView]);
+    }, [activeModal, cashRegister.modal, cashRegister.register, cartControl.cart.length, cartControl.total, suggestions, confirmState.isOpen, alertState.isOpen, paymentSubView, shiftClosed]);
 
     const lastItem = cartControl.cart[cartControl.cart.length - 1];
     const count = Number(cashRegister.closingCount.replace(',', '.'));
@@ -501,7 +513,77 @@ export const POS: React.FC = () => {
 
             {/* MAIN CONTENT SPLIT 50/50 */}
             <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-y-auto md:overflow-hidden">
+                {shiftClosed ? (
+                    <div className="flex-1 min-h-0 overflow-y-auto bg-slate-900 p-4 sm:p-8 flex items-start sm:items-center justify-center">
+                        <div className="w-full max-w-xl bg-white rounded-[2.5rem] p-6 sm:p-10 shadow-[0_30px_100px_rgba(0,0,0,0.45)] text-center animate-scaleIn">
+                            <div className="mx-auto mb-5 w-16 h-16 rounded-3xl bg-slate-900 text-white flex items-center justify-center shadow-lg">
+                                <Lock size={30} />
+                            </div>
+                            <h2 className="text-2xl font-black text-slate-900 tracking-tight">Caixa encerrado</h2>
+                            <p className="text-sm text-slate-500 font-medium mt-2">Abra um novo caixa para voltar a registrar vendas.</p>
 
+                            {cashRegister.closedSummary && (
+                                <dl className="mt-6 divide-y divide-slate-100 rounded-3xl bg-slate-50 px-4 text-sm">
+                                    <div className="flex justify-between py-2">
+                                        <dt className="text-slate-500 font-bold">Fundo de abertura</dt>
+                                        <dd className="font-black">{formatCurrency(cashRegister.closedSummary.opening)}</dd>
+                                    </div>
+                                    <div className="flex justify-between py-2 text-emerald-700">
+                                        <dt className="font-bold">Vendas em dinheiro</dt>
+                                        <dd className="font-black">{formatCurrency(cashRegister.closedSummary.salesCash)}</dd>
+                                    </div>
+                                    <div className="flex justify-between py-2">
+                                        <dt className="text-slate-500 font-bold">Saldo esperado</dt>
+                                        <dd className="font-black">{formatCurrency(cashRegister.closedSummary.calculated)}</dd>
+                                    </div>
+                                    {cashRegister.closedRegisterData && (
+                                        <>
+                                            <div className="flex justify-between py-2">
+                                                <dt className="text-slate-500 font-bold">Saldo físico (gaveta)</dt>
+                                                <dd className="font-black">{formatCurrency(cashRegister.closedRegisterData.finalCount ?? 0)}</dd>
+                                            </div>
+                                            <div className={`flex justify-between py-2 ${cashRegister.closedRegisterData.difference === 0 ? 'text-emerald-700' : 'text-red-700'}`}>
+                                                <dt className="font-bold">Diferença</dt>
+                                                <dd className="font-black">{formatCurrency(cashRegister.closedRegisterData.difference ?? 0)}</dd>
+                                            </div>
+                                        </>
+                                    )}
+                                </dl>
+                            )}
+
+                            <div className="mt-8 flex flex-col gap-3">
+                                <Button
+                                    onClick={() => {
+                                        cashRegister.setOpeningBalance('');
+                                        cashRegister.setModal('OPEN_BOX');
+                                    }}
+                                    className="w-full py-4 text-base"
+                                >
+                                    Abrir novo caixa
+                                </Button>
+                                {cashRegister.closedRegisterData && (
+                                    <Button
+                                        variant="ghost"
+                                        onClick={() => {
+                                            setPrintType('CLOSING');
+                                            setActiveModal('PRINT_RECEIPT');
+                                        }}
+                                        className="w-full py-3"
+                                    >
+                                        Comprovante de fechamento
+                                    </Button>
+                                )}
+                                <button
+                                    onClick={() => { window.location.href = '/'; }}
+                                    className="py-2 text-xs font-black uppercase tracking-widest text-slate-500 hover:text-slate-900 transition-colors"
+                                >
+                                    Sair do PDV
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                ) : (
+                    <>
                 <CartPanel
                     cart={cartControl.cart}
                     cartEndRef={cartControl.cartEndRef}
@@ -653,9 +735,12 @@ export const POS: React.FC = () => {
                         </button>
                     </div>
                 </div>
+                    </>
+                )}
             </div>
 
             {/* FOOTER SHORTCUTS */}
+            {!shiftClosed && (
             <div className="bg-slate-900 border-t border-white/5 grid grid-cols-4 md:grid-cols-7 text-[9px] uppercase font-black text-slate-400 xl:tracking-[0.2em] shrink-0">
 {[
                     { k: 'F1', l: 'Busca' }, { k: 'F2', l: 'Cliente' }, { k: 'F5', l: 'Pagamento' },
@@ -675,6 +760,7 @@ export const POS: React.FC = () => {
                 ))
                 }
             </div>
+            )}
 
 
             {/* --- MODALS --- */}
