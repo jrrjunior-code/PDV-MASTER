@@ -1,0 +1,28 @@
+{
+  "name": "pdv-master-worker",
+  "version": "1.0.0",
+  "description": "PDV Master - API nativa Cloudflare Workers (Hono + Hyperdrive + R2) e servidor da SPA",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "cf-typegen": "wrangler types"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "hono": "^4.9.0",
+    "jsonwebtoken": "^9.0.2",
+    "pg": "^8.13.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20251230.0",
+    "@types/bcryptjs": "^2.4.6",
+    "@types/jsonwebtoken": "^9.0.5",
+    "@types/pg": "^8.10.9",
+    "typescript": "^5.6.0",
+    "wrangler": "^4.0.0"
+  }
+}

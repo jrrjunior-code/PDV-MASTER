@@ -1,0 +1,55 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "pdv-master",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+
+  "assets": {
+    "directory": "../frontend/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api", "/api/*", "/uploads", "/uploads/*", "/health", "/security-status"]
+  },
+
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "c53cc1485ad64b30bb885aab7fa03c6e",
+      "localConnectionString": "postgresql://postgres:senha@localhost:5432/pdv_master"
+    }
+  ],
+
+  "r2_buckets": [
+    {
+      "binding": "UPLOADS",
+      "bucket_name": "pdv-master-uploads"
+    }
+  ],
+
+  "unsafe": {
+    "bindings": [
+      {
+        "name": "RATE_LIMITER",
+        "type": "ratelimit",
+        "namespace_id": "1001",
+        "simple": { "limit": 250, "period": 60 }
+      }
+    ]
+  },
+
+  "observability": {
+    "enabled": true
+  },
+
+  "vars": {
+    "NODE_ENV": "production",
+    "JWT_EXPIRES_IN": "24h",
+    "JWT_REFRESH_EXPIRES_IN": "7d",
+    "BCRYPT_ROUNDS": "12",
+    "SEFAZ_ENVIRONMENT": "2",
+    "RATE_LIMIT_WINDOW_MS": "900000",
+    "RATE_LIMIT_MAX_REQUESTS": "100",
+    "LOG_LEVEL": "info"
+  }
+}

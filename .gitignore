@@ -61,3 +61,4 @@ coverage/
 *.tsbuildinfo
 !.env.supabase.example
 android/.signing/
+worker/.wrangler/
