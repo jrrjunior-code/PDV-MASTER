@@ -132,6 +132,66 @@ router.post('/close', [
     }
 });
 
+// Admin: list every open register (used by the forced closing screen)
+router.get('/open', authenticate, requireAdmin, async (_req: Request, res: Response) => {
+    try {
+        const registers = await query(`
+            SELECT cr.*, u.name AS operator_name
+            FROM cash_registers cr
+            JOIN users u ON u.id = cr.operator_id
+            WHERE cr.status = 'OPEN'
+            ORDER BY cr.opened_at ASC
+        `);
+
+        res.json(registers.map(r => ({
+            ...r,
+            openingBalance: parseFloat(r.opening_balance),
+            currentBalance: parseFloat(r.current_balance)
+        })));
+    } catch (error) {
+        console.error('List open registers error:', error);
+        res.status(500).json({ error: 'Erro ao buscar caixas abertos' });
+    }
+});
+
+// Admin: force close any open register using the system balance as the count
+router.post('/:id/force-close', [
+    authenticate,
+    requireAdmin,
+    param('id').isUUID()
+], handleValidationErrors, async (req: Request, res: Response) => {
+    try {
+        const { id } = req.params;
+
+        const result = await queryOne(`
+            UPDATE cash_registers SET
+                status = 'CLOSED',
+                closed_at = NOW(),
+                final_count = current_balance,
+                difference = 0,
+                system_calculated = current_balance
+            WHERE id = $1 AND status = 'OPEN'
+            RETURNING *
+        `, [id]);
+        if (!result) {
+            return res.status(404).json({ error: 'Nenhum caixa aberto encontrado para fechar' });
+        }
+
+        res.json({
+            register: {
+                ...result,
+                openingBalance: parseFloat(result.opening_balance),
+                currentBalance: parseFloat(result.current_balance),
+                finalCount: parseFloat(result.final_count),
+                difference: parseFloat(result.difference)
+            }
+        });
+    } catch (error) {
+        console.error('Force close register error:', error);
+        res.status(500).json({ error: 'Erro ao fechar caixa' });
+    }
+});
+
 // Add cash transaction (supply/bleed)
 router.post('/transaction', [
     authenticate,

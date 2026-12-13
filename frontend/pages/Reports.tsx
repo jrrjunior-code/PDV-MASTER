@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { StorageService } from '../services/storageService';
 import { CsvService } from '../services/csvService';
 import { IProduct, ISale, IFinancialRecord, ICashRegister, ICashTransaction } from '../types';
-import { Button, Card, Badge, formatCurrency } from '../components/UI';
+import { Button, Card, Badge, formatCurrency, ModalOverlay } from '../components/UI';
 import {
     Printer, FileSpreadsheet, Filter, Calendar, DollarSign, Package, BarChart2, Coins, Receipt,
     TrendingUp, TrendingDown, ShoppingCart, Users, AlertCircle, CheckCircle2, Info
@@ -49,6 +49,10 @@ export const Reports: React.FC<Props> = ({ showAlert }) => {
     const [reportData, setReportData] = useState<any[]>([]);
     const [summary, setSummary] = useState<any>({});
     const [loading, setLoading] = useState(false);
+    const [openRegisters, setOpenRegisters] = useState<ICashRegister[]>([]);
+    const [forceCloseTarget, setForceCloseTarget] = useState<ICashRegister | null>(null);
+    const [forceClosing, setForceClosing] = useState(false);
+    const [actionNotice, setActionNotice] = useState('');
 
     const sales = useMemo(() => reportData.filter((r) => r.items || r.paymentMethod || r.total !== undefined) as ISale[], [reportData]);
     const kpis = useMemo(() => {
@@ -111,8 +115,12 @@ export const Reports: React.FC<Props> = ({ showAlert }) => {
                     break;
                 }
                 case 'CASH_CLOSING': {
-                    const registers = await StorageService.getClosedRegisters();
-                    const allTxs = await StorageService.getAllCashTransactions();
+                    const [registers, allTxs, open] = await Promise.all([
+                        StorageService.getClosedRegisters(),
+                        StorageService.getAllCashTransactions(),
+                        StorageService.getOpenRegisters(),
+                    ]);
+                    setOpenRegisters(open || []);
                     const data = registers.map((r: any) => {
                         const txs = (allTxs as ICashTransaction[]).filter((tx) => tx.registerId === r.id);
                         const salesTotal = txs.filter((t) => t.type === 'SALE').reduce((a: number, t) => a + Number(t.amount), 0);
@@ -140,6 +148,27 @@ export const Reports: React.FC<Props> = ({ showAlert }) => {
     useEffect(() => {
         generateReport();
     }, [activeReport, startDate, endDate]);
+
+    const handleForceClose = async () => {
+        if (!forceCloseTarget) return;
+        const operator = forceCloseTarget.operatorName || 'operador';
+        setForceClosing(true);
+        setActionNotice('');
+        try {
+            const closed = await StorageService.forceCloseRegister(forceCloseTarget.id);
+            if (!closed) {
+                setActionNotice('Não foi possível fechar o caixa selecionado.');
+                return;
+            }
+            setForceCloseTarget(null);
+            setActionNotice(`Caixa de ${operator} encerrado com o saldo do sistema.`);
+            await generateReport();
+        } catch (error) {
+            setActionNotice(error instanceof Error ? error.message : 'Falha no fechamento forçado do caixa.');
+        } finally {
+            setForceClosing(false);
+        }
+    };
 
     const handlePrint = () => { window.print(); };
 
@@ -282,6 +311,81 @@ export const Reports: React.FC<Props> = ({ showAlert }) => {
         </div>
     );
 
+    const renderOpenRegisters = () => (
+        <div className="mt-8 border-t border-slate-100 pt-6">
+            <div className="flex items-center justify-between gap-3 mb-3">
+                <h3 className="text-xs font-black uppercase tracking-[0.2em] text-slate-500">Caixas abertos</h3>
+                <Badge color={openRegisters.length ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-500'}>
+                    {openRegisters.length ? `${openRegisters.length} em aberto` : 'Nenhum'}
+                </Badge>
+            </div>
+            {actionNotice && (
+                <p role="status" className="mb-3 rounded-2xl bg-blue-50 px-4 py-2 text-sm font-medium text-blue-900">{actionNotice}</p>
+            )}
+            {openRegisters.length === 0 ? (
+                <p className="text-sm text-slate-500 font-medium">Nenhum caixa aberto no momento.</p>
+            ) : (
+                <>
+                    <p className="text-xs text-slate-400 font-medium mb-3">
+                        O fechamento forçado encerra o turno usando o saldo do sistema como valor contado (diferença zerada).
+                    </p>
+                    <div className="overflow-x-auto rounded-2xl border border-amber-200 bg-amber-50/40">
+                        <table className="w-full text-sm text-left text-slate-600">
+                            <thead className="text-xs text-slate-500 uppercase bg-amber-100/60">
+                                <tr>
+                                    <th className="px-4 py-2 text-left">Operador</th>
+                                    <th className="px-4 py-2 text-left">Abertura</th>
+                                    <th className="px-4 py-2 text-right">Fundo</th>
+                                    <th className="px-4 py-2 text-right">Saldo do sistema</th>
+                                    <th className="px-4 py-2 text-right">Ação</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-amber-100">
+                                {openRegisters.map((register) => (
+                                    <tr key={register.id} className="hover:bg-amber-50">
+                                        <td className="px-4 py-2 font-bold text-slate-800">{register.operatorName || '—'}</td>
+                                        <td className="px-4 py-2">{fmtDate(register.openedAt)}</td>
+                                        <td className="px-4 py-2 text-right">{formatCurrency(register.openingBalance)}</td>
+                                        <td className="px-4 py-2 text-right font-bold">{formatCurrency(register.currentBalance)}</td>
+                                        <td className="px-4 py-2 text-right">
+                                            <button
+                                                onClick={() => { setActionNotice(''); setForceCloseTarget(register); }}
+                                                className="px-3 py-1.5 rounded-xl bg-red-600 text-white text-[10px] font-black uppercase tracking-widest hover:bg-red-700 transition-colors"
+                                            >
+                                                Fechar caixa
+                                            </button>
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </>
+            )}
+
+            {forceCloseTarget && (
+                <ModalOverlay label="Fechamento forçado de caixa" onClose={() => setForceCloseTarget(null)}>
+                    <div className="bg-white rounded-[2.5rem] w-full max-w-md p-8 shadow-[0_30px_100px_rgba(0,0,0,0.4)] text-center border border-white/20">
+                        <h3 className="text-xl font-black text-slate-900 tracking-tight">Fechamento forçado</h3>
+                        <p className="text-sm text-slate-500 mt-3 leading-relaxed">
+                            Encerrar o caixa de <strong className="text-slate-800">{forceCloseTarget.operatorName || 'operador'}</strong> usando
+                            o saldo do sistema (<strong className="text-slate-800">{formatCurrency(forceCloseTarget.currentBalance)}</strong>)
+                            como valor contado? A diferença ficará zerada.
+                        </p>
+                        <div className="mt-6 flex flex-col gap-3">
+                            <Button variant="danger" disabled={forceClosing} onClick={handleForceClose} className="w-full py-4">
+                                {forceClosing ? 'Encerrando…' : 'Forçar fechamento'}
+                            </Button>
+                            <Button variant="ghost" disabled={forceClosing} onClick={() => setForceCloseTarget(null)} className="w-full py-3">
+                                Cancelar
+                            </Button>
+                        </div>
+                    </div>
+                </ModalOverlay>
+            )}
+        </div>
+    );
+
     const renderFinanceTable = () => (
         <div className="overflow-x-auto">
             <table className="w-full text-sm text-left text-slate-600">
@@ -366,7 +470,10 @@ export const Reports: React.FC<Props> = ({ showAlert }) => {
                     ) : activeReport === 'STOCK_POSITION' ? (
                         reportData.length ? renderStockTable() : renderEmpty('STOCK_POSITION')
                     ) : activeReport === 'CASH_CLOSING' ? (
-                        reportData.length ? renderCashTable() : renderEmpty('CASH_CLOSING')
+                        <>
+                            {reportData.length ? renderCashTable() : renderEmpty('CASH_CLOSING')}
+                            {renderOpenRegisters()}
+                        </>
                     ) : (
                         reportData.length ? renderFinanceTable() : renderEmpty('FINANCIAL_STATEMENT')
                     )}

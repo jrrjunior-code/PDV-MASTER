@@ -62,6 +62,7 @@ const normalizeRegister = (raw: any): ICashRegister | null => {
     openedAt: raw.openedAt ?? raw.opened_at,
     closedAt: raw.closedAt ?? raw.closed_at,
     operatorId: raw.operatorId ?? raw.operator_id,
+    operatorName: raw.operatorName ?? raw.operator_name,
     openingBalance: num('openingBalance', 'opening_balance') ?? 0,
     currentBalance: num('currentBalance', 'current_balance') ?? 0,
     finalCount: num('finalCount', 'final_count'),
@@ -310,6 +311,19 @@ createSale: async (sale: ISale & { payments?: { method: string; amount: number }
     }
   },
 
+  // Somente administradores: caixas abertos de todos os operadores.
+  getOpenRegisters: async (): Promise<ICashRegister[]> => {
+    try {
+      const registers = await apiService.get('/register/open');
+      return (Array.isArray(registers) ? registers : [])
+        .map((register: any) => normalizeRegister(register))
+        .filter(Boolean) as ICashRegister[];
+    } catch (error) {
+      console.error('Error fetching open registers:', error);
+      return [];
+    }
+  },
+
   openRegister: async (openingBalance: number, operatorId: string): Promise<ICashRegister> => {
     const response = await apiService.post('/register/open', { openingBalance });
     AuditService.log('REGISTER_OPEN', `Caixa aberto no Backend Local com R$ ${openingBalance.toFixed(2)}`, 'INFO');
@@ -319,6 +333,14 @@ createSale: async (sale: ISale & { payments?: { method: string; amount: number }
   closeRegister: async (registerId: string, userCountedAmount: number): Promise<ICashRegister | null> => {
     const response = await apiService.post('/register/close', { userCountedAmount });
     AuditService.log('REGISTER_CLOSE', 'Caixa fechado.', 'INFO');
+    return normalizeRegister(response?.register);
+  },
+
+  // Fechamento forçado (administrador): usa o saldo do sistema como contagem
+  // física, sem exigir o operador do caixa.
+  forceCloseRegister: async (registerId: string): Promise<ICashRegister | null> => {
+    const response = await apiService.post(`/register/${registerId}/force-close`);
+    AuditService.log('REGISTER_CLOSE', 'Caixa encerrado pelo administrador (fechamento forçado).', 'WARNING');
     return normalizeRegister(response?.register);
   },
 
@@ -450,8 +472,11 @@ createSale: async (sale: ISale & { payments?: { method: string; amount: number }
     return await apiService.get('/admin/users');
   },
 
-  getClosedRegisters: async () => {
-    return await apiService.get('/register/closed');
+  getClosedRegisters: async (): Promise<ICashRegister[]> => {
+    const registers = await apiService.get('/register/closed');
+    return (Array.isArray(registers) ? registers : [])
+      .map((register: any) => normalizeRegister(register))
+      .filter(Boolean) as ICashRegister[];
   },
 
   getAllCashTransactions: async () => {

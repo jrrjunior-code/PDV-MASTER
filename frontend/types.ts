@@ -155,6 +155,7 @@ export interface ICashRegister {
   finalCount?: number; // User input
   difference?: number; // finalCount - currentBalance
   operatorId: string;
+  operatorName?: string;
   synced?: number;
 }
 

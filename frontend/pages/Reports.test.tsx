@@ -7,6 +7,8 @@ vi.mock('../services/storageService', () => ({
         getSalesByPeriod: vi.fn(),
         getProducts: vi.fn(),
         getClosedRegisters: vi.fn(),
+        getOpenRegisters: vi.fn(),
+        forceCloseRegister: vi.fn(),
         getAllCashTransactions: vi.fn(),
         getFinancialRecords: vi.fn(),
         getFinancialRecordsByPeriod: vi.fn(),
@@ -43,6 +45,7 @@ describe('Relatórios Gerenciais — tela profissional', () => {
         vi.mocked(StorageService.getSalesByPeriod).mockResolvedValue(sales);
         vi.mocked(StorageService.getProducts).mockResolvedValue(products);
         vi.mocked(StorageService.getClosedRegisters).mockResolvedValue(registers);
+        vi.mocked(StorageService.getOpenRegisters).mockResolvedValue([]);
         vi.mocked(StorageService.getAllCashTransactions).mockResolvedValue([]);
         vi.mocked(StorageService.getFinancialRecords).mockResolvedValue(finance);
         vi.mocked(StorageService.getFinancialRecordsByPeriod).mockResolvedValue(finance);
@@ -120,6 +123,29 @@ describe('Relatórios Gerenciais — tela profissional', () => {
         fireEvent.click(printButton);
 
         await waitFor(() => expect(printSpy).toHaveBeenCalledTimes(1));
+    });
+
+    it('lista caixas abertos e força o fechamento pelo administrador', async () => {
+        vi.mocked(StorageService.getOpenRegisters).mockResolvedValueOnce([
+            {
+                id: 'r2', status: 'OPEN', operatorId: 'op', operatorName: 'Joao',
+                openedAt: '2026-11-20T06:26:07Z', openingBalance: 100, currentBalance: 102.9,
+            },
+        ] as any);
+        vi.mocked(StorageService.forceCloseRegister).mockResolvedValueOnce({ id: 'r2', status: 'CLOSED' } as any);
+
+        render(<Reports />);
+        fireEvent.click(screen.getByText(/fechamentos de caixa/i));
+
+        expect(await screen.findByText('Joao')).toBeInTheDocument();
+        expect(screen.getByRole('columnheader', { name: /saldo do sistema/i })).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Fechar caixa' }));
+        expect(screen.getByText('Fechamento forçado')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Forçar fechamento' }));
+
+        await waitFor(() => expect(StorageService.forceCloseRegister).toHaveBeenCalledWith('r2'));
+        expect(await screen.findByText(/Caixa de Joao encerrado com o saldo do sistema/i)).toBeInTheDocument();
     });
 
     it('mostra empty state quando não há dados', async () => {
