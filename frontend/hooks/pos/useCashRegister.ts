@@ -18,7 +18,9 @@ export const useCashRegister = () => {
   const [genericNote, setGenericNote] = useState('');
 
   // Closing register states
-  const [closingSummary, setClosingSummary] = useState<any>(null);
+  type Summary = Awaited<ReturnType<typeof StorageService.getRegisterSummary>>;
+  const [closingSummary, setClosingSummary] = useState<Summary>(null);
+  const [closedSummary, setClosedSummary] = useState<Summary>(null);
   const [closingCount, setClosingCount] = useState('');
   const [closedRegisterData, setClosedRegisterData] = useState<ICashRegister | null>(null);
 
@@ -105,6 +107,7 @@ export const useCashRegister = () => {
   const initiateCloseRegister = useCallback(async () => {
     if (!register) return;
     const summary = await StorageService.getRegisterSummary(register.id);
+    if (!summary) throw new Error('Resumo do caixa indisponível');
     setClosingSummary(summary);
     setClosingCount('');
     setModal('CLOSE_BOX');
@@ -113,15 +116,18 @@ export const useCashRegister = () => {
   const executeCloseRegister = useCallback(async () => {
     if (!register) return null;
     const count = parseFloat(closingCount.replace(',', '.'));
-    if (isNaN(count)) {
+    if (!Number.isFinite(count) || count < 0) {
       // Return error
       return null;
     }
     const closedReg = await StorageService.closeRegister(register.id, count);
     if (closedReg) {
+      setClosedSummary(null);
       setClosedRegisterData(closedReg);
       setRegister(null);
       setModal('NONE');
+      // Releia o turno encerrado para não imprimir o resumo de uma conferência anterior.
+      setClosedSummary(await StorageService.getRegisterSummary(register.id));
     }
     return closedReg;
   }, [closingCount, register]);
@@ -138,6 +144,7 @@ export const useCashRegister = () => {
     closingSummary,
     closingCount,
     closedRegisterData,
+    closedSummary,
 
     // State Setters
     setModal,

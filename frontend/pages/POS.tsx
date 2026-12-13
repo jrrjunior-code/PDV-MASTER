@@ -13,6 +13,7 @@ import { AuditService } from '../services/auditService';
 import SyncService from '../services/syncService';
 import { useCart } from '../hooks/pos/useCart';
 import { useCashRegister } from '../hooks/pos/useCashRegister';
+import { PaymentDialog } from '../components/pos/PaymentDialog';
 import { CartPanel } from '../components/pos/CartPanel';
 
 // Define which modals are still managed by the POS component
@@ -60,11 +61,7 @@ export const POS: React.FC = () => {
     };
 
     // UI-specific state
-    const [paymentSubView, setPaymentSubView] = useState<'METHODS' | 'CASH' | 'MULTI'>('METHODS');
-    const [cashReceived, setCashReceived] = useState<string>('');
-    const [multiPayments, setMultiPayments] = useState<{ method: string; amount: string }[]>([]);
-    const [remainingAmount, setRemainingAmount] = useState<number>(0);
-
+    const [paymentSubView, setPaymentSubView] = useState<'METHODS' | 'CASH'>('METHODS');
     // Data for specific modals
     const [pixData, setPixData] = useState<{ payload: string, img: string } | null>(null);
     const [saleNotice, setSaleNotice] = useState('');
@@ -75,8 +72,6 @@ export const POS: React.FC = () => {
     const [fiscalLoading, setFiscalLoading] = useState(false);
 
     const searchInputRef = useRef<HTMLInputElement>(null);
-    const cashReceivedInputRef = useRef<HTMLInputElement>(null);
-
     // Load Initial Data (related to products, customers, settings)
     useEffect(() => {
         const loadData = async () => {
@@ -119,13 +114,6 @@ export const POS: React.FC = () => {
         };
     }, [activeModal, documentTerm, isDocumentSearch]);
 
-    // Focus cash input when changing payment view
-    useEffect(() => {
-        if (activeModal === 'PAYMENT' && paymentSubView === 'CASH') {
-            cashReceivedInputRef.current?.focus();
-        }
-    }, [activeModal, paymentSubView]);
-
     // A QR code is only meaningful for a SEFAZ-authorized NFC-e
     const isNfceAuthorized = !!lastSale
         && lastSale.fiscalStatus === 'AUTHORIZED'
@@ -147,6 +135,7 @@ export const POS: React.FC = () => {
     // --- Actions ---
 
     const handleInput = (e: React.ChangeEvent<HTMLInputElement>) => {
+        setSaleNotice('');
         const val = e.target.value;
         setSearch(val);
 
@@ -232,7 +221,7 @@ export const POS: React.FC = () => {
         }
     };
 
-    const finalizeSale = async (method: 'CREDIT' | 'DEBIT' | 'CASH' | 'PIX', cashData?: { paid: number, change: number }) => {
+    const finalizeSale = async (method: 'CREDIT' | 'DEBIT' | 'CASH' | 'PIX', cashData?: { paid: number, change: number }, payments?: ISale['payments']) => {
         if (cartControl.cart.length === 0) return;
 
         const user = StorageService.getCurrentUser();
@@ -261,11 +250,12 @@ export const POS: React.FC = () => {
                 discount: cartControl.discountTotal,
                 globalDiscount: cartControl.globalDiscount ?? undefined,
                 paymentMethod: method,
+                payments,
                 fiscalStatus: 'PENDING',
                 operatorId: user.id,
                 registerId: cashRegister.register.id,
                 customerId: selectedCustomer?.id,
-                amountPaid: cashData?.paid,
+                amountPaid: cashData?.paid ?? (payments?.length === 1 && method === 'CASH' ? payments[0].amount : undefined),
                 change: cashData?.change,
             });
         } catch (error: any) {
@@ -279,122 +269,21 @@ export const POS: React.FC = () => {
             return;
         }
 
-        if (saleData) {
-            if (method === 'CASH') {
-                // The register state is already updated inside the StorageService,
-                // and useCashRegister hook should reflect this change if it refetches or updates state.
-                // For now, let's assume the hook's internal state is correct.
-            }
-
-            const pending = saleData.synced === 0;
-            setLastSale(pending ? null : saleData);
-            setSaleNotice(pending ? 'Venda guardada neste dispositivo. Pendente de sincronização.' : 'Venda registrada.');
-            cartControl.clearCart();
-            setSelectedCustomer(null);
-            setProcessing(false);
-            setPrintType('SALE');
-            setPaymentSubView('METHODS');
-            setCashReceived('');
-            setActiveModal('NONE');
-            setPixData(null);
-            setReceiptType('RECIBO');
-        }
-    };
-
-    const handleAddMultiPayment = (method: string) => {
-        const remaining = remainingAmount;
-        const defaultAmount = remaining > 0 ? remaining : cartControl.total;
-        const amount = prompt(`Valor para ${method}:`, defaultAmount.toFixed(2));
-        if (!amount) return;
-        const parsed = parseFloat(amount.replace(',', '.'));
-        if (isNaN(parsed) || parsed <= 0) {
-            showAlert('Valor inválido', 'Erro', 'error');
+        setProcessing(false);
+        if (!saleData) {
+            showAlert('O servidor não devolveu o comprovante. Confira a venda antes de repetir.', 'Resposta incompleta', 'error');
             return;
         }
-        const newPayments = [...multiPayments, { method, amount: parsed }];
-        setMultiPayments(newPayments);
-        setRemainingAmount(Math.max(0, remainingAmount - parsed));
-    };
-
-    const handleRemoveMultiPayment = (index: number) => {
-        const removed = multiPayments[index];
-        setMultiPayments(multiPayments.filter((_, i) => i !== index));
-        setRemainingAmount(remainingAmount + removed.amount);
-    };
-
-    const handleFinalizeMulti = () => {
-        if (multiPayments.length === 0) return;
-        const totalPaid = multiPayments.reduce((sum, p) => sum + p.amount, 0);
-        if (Math.abs(totalPaid - cartControl.total) > 0.01) {
-            showAlert('Total de pagamentos não confere com o valor da venda', 'Erro', 'error');
-            return;
-        }
-        const payments = multiPayments.map(p => ({ method: p.method, amount: p.amount }));
-        finalizeSaleMulti(payments);
-    };
-
-    const finalizeSaleMulti = async (payments: { method: string; amount: number }[]) => {
-        if (cartControl.cart.length === 0) return;
-
-        const user = StorageService.getCurrentUser();
-        if (!user) {
-            showAlert('Usuário não autenticado', 'Erro', 'error');
-            return;
-        }
-
-        if (!cashRegister.register) {
-            showAlert('Caixa não está aberto', 'Erro', 'error');
-            return;
-        }
-
-        if (processing) return;
-        setSaleNotice('');
-        setProcessing(true);
-
-        let saleData;
-        try {
-            saleData = await StorageService.createSale({
-                id: crypto.randomUUID(),
-                date: new Date().toISOString(),
-                items: cartControl.cart,
-                total: cartControl.total,
-                subtotal: cartControl.subtotal,
-                discount: cartControl.discountTotal,
-                globalDiscount: cartControl.globalDiscount ?? undefined,
-                paymentMethod: payments[0].method as any,
-                fiscalStatus: 'PENDING',
-                operatorId: user.id,
-                registerId: cashRegister.register.id,
-                customerId: selectedCustomer?.id,
-                payments
-            });
-        } catch (error: any) {
-            setProcessing(false);
-            const message = error?.response?.data?.error || error?.message || 'Falha ao registrar a venda.';
-            showAlert(
-                `${message}\n\nRecarregue a página para atualizar a tabela de preços antes de tentar novamente.`,
-                'Venda não registrada',
-                'error'
-            );
-            return;
-        }
-
-        if (saleData) {
-            const pending = saleData.synced === 0;
-            setLastSale(pending ? null : saleData);
-            setSaleNotice(pending ? 'Venda guardada neste dispositivo. Pendente de sincronização.' : 'Venda registrada.');
-            cartControl.clearCart();
-            setSelectedCustomer(null);
-            setProcessing(false);
-            setPrintType('SALE');
-            setPaymentSubView('METHODS');
-            setCashReceived('');
-            setMultiPayments([]);
-            setRemainingAmount(0);
-            setActiveModal('NONE');
-            setPixData(null);
-            setReceiptType('RECIBO');
-        }
+        const pending = saleData.synced === 0;
+        setLastSale(pending ? null : saleData);
+        setSaleNotice(pending ? 'Venda guardada neste dispositivo. Pendente de sincronização.' : 'Venda registrada.');
+        cartControl.clearCart();
+        setSelectedCustomer(null);
+        setPrintType('SALE');
+        setPaymentSubView('METHODS');
+        setActiveModal('NONE');
+        setPixData(null);
+        setReceiptType('RECIBO');
     };
 
     const handlePrint = () => {
@@ -457,6 +346,7 @@ export const POS: React.FC = () => {
         }
         try {
             const closedReg = await cashRegister.executeCloseRegister();
+            if (closedReg) setSaleNotice('Caixa encerrado.');
             if (!closedReg) showAlert('Informe o valor contado na gaveta.');
         } catch (error) {
             showAlert(error instanceof Error ? error.message : 'Falha ao fechar o caixa.', 'Erro', 'error');
@@ -497,11 +387,8 @@ export const POS: React.FC = () => {
                     break;
                 case 'F5':
                     e.preventDefault();
-                    if (cashRegister.register && cartControl.cart.length > 0) {
+                    if (cashRegister.register && cartControl.cart.length > 0 && cartControl.total > 0) {
                         setPaymentSubView('METHODS');
-                        setCashReceived('');
-                        setMultiPayments([]);
-                        setRemainingAmount(cartControl.total);
                         setActiveModal('PAYMENT');
                     }
                     break;
@@ -511,9 +398,8 @@ export const POS: React.FC = () => {
                     break;
                 case 'F9':
                     e.preventDefault();
-                    if (cashRegister.register && cartControl.cart.length > 0) {
+                    if (cashRegister.register && cartControl.cart.length > 0 && cartControl.total > 0) {
                         setPaymentSubView('CASH');
-                        setCashReceived('');
                         setActiveModal('PAYMENT');
                     }
                     break;
@@ -529,20 +415,6 @@ export const POS: React.FC = () => {
                         searchInputRef.current?.focus();
                     }
                     break;
-                case '1':
-                case '!':
-                    if (activeModal === 'PAYMENT' && paymentSubView === 'METHODS') {
-                        e.preventDefault();
-                        setPaymentSubView('CASH');
-                    }
-                    break;
-                case '2':
-                case '@':
-                    if (activeModal === 'PAYMENT' && paymentSubView === 'METHODS') {
-                        e.preventDefault();
-                        setPaymentSubView('MULTI');
-                    }
-                    break;
                 default:
                     break;
             }
@@ -550,10 +422,13 @@ export const POS: React.FC = () => {
 
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [activeModal, cashRegister.modal, cashRegister.register, cartControl.cart.length, suggestions, confirmState.isOpen, alertState.isOpen, paymentSubView]);
+    }, [activeModal, cashRegister.modal, cashRegister.register, cartControl.cart.length, cartControl.total, suggestions, confirmState.isOpen, alertState.isOpen, paymentSubView]);
 
     const lastItem = cartControl.cart[cartControl.cart.length - 1];
-    const changeAmount = parseFloat(cashReceived.replace(',', '.')) - cartControl.total;
+    const count = Number(cashRegister.closingCount.replace(',', '.'));
+    const validCount = cashRegister.closingCount !== '' && Number.isFinite(count) && count >= 0 && /^\d+([.,]\d{1,2})?$/.test(cashRegister.closingCount);
+    const difference = cashRegister.closingSummary && validCount
+        ? (Math.round(count * 100) - Math.round(cashRegister.closingSummary.calculated * 100)) / 100 : null;
 
     // Loading state while settings are being fetched
     if (!settings) {
@@ -568,7 +443,7 @@ export const POS: React.FC = () => {
     }
 
     return (
-        <div className="h-full flex flex-col bg-slate-900 text-slate-800 font-sans overflow-hidden">
+        <div className="h-[100dvh] flex flex-col bg-slate-900 text-slate-800 font-sans overflow-hidden">
 
             <ConfirmModal
                 isOpen={confirmState.isOpen}
@@ -608,11 +483,11 @@ export const POS: React.FC = () => {
                             cashRegister.setModal('OPEN_BOX');
                         }}>Abrir Caixa</Button>
                     )}
-                    <div className={`flex items-center gap-2 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest shadow-inner ${isOffline ? 'bg-red-500/10 text-red-400 border border-red-500/20' : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'}`}>
+                    <div className={`hidden md:flex items-center gap-2 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest shadow-inner ${isOffline ? 'bg-red-500/10 text-red-400 border border-red-500/20' : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'}`}>
                         <div className={`w-2 h-2 rounded-full ${isOffline ? 'bg-red-500 animate-pulse' : 'bg-emerald-500'}`}></div>
                         {isOffline ? 'OFFLINE' : 'SISTEMA ONLINE'}
                     </div>
-                    <div className="flex items-center gap-3 text-[11px] text-blue-200 font-mono bg-blue-900/30 px-3 py-1.5 rounded-lg border border-blue-800/30">
+                    <div className="hidden lg:flex items-center gap-3 text-[11px] text-blue-200 font-mono bg-blue-900/30 px-3 py-1.5 rounded-lg border border-blue-800/30">
                         <span className="opacity-50">CAIXA:</span>
                         <span className="font-bold text-blue-100">{cashRegister.register?.id.slice(0, 4) || 'FECHADO'}</span>
                         <div className="w-[1px] h-3 bg-blue-800"></div>
@@ -625,7 +500,7 @@ export const POS: React.FC = () => {
             {saleNotice && <p role="status" className="bg-blue-50 px-6 py-2 text-sm text-blue-900">{saleNotice}</p>}
 
             {/* MAIN CONTENT SPLIT 50/50 */}
-            <div className="flex-1 flex flex-col md:flex-row overflow-hidden">
+            <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-y-auto md:overflow-hidden">
 
                 <CartPanel
                     cart={cartControl.cart}
@@ -639,7 +514,7 @@ export const POS: React.FC = () => {
                 />
 
                 {/* RIGHT: INFO PANEL (50%) */}
-                <div className="w-full md:w-1/2 flex flex-col bg-slate-50 relative border-l border-slate-300">
+                <div className="w-full shrink-0 md:w-1/2 flex flex-col bg-slate-50 relative border-l border-slate-300">
 
                     {/* 1. TOP BAR */}
                     <div className="h-16 bg-white/80 backdrop-blur-md border-b border-slate-200 flex items-center justify-between px-3 sm:px-8 z-10 shadow-sm shrink-0">
@@ -664,7 +539,7 @@ export const POS: React.FC = () => {
                     </div>
 
                     {/* 2. MIDDLE: HERO LAST ITEM */}
-                    <div className="flex-1 flex flex-col justify-center items-center p-6 z-10 relative overflow-hidden bg-gradient-to-b from-slate-50 to-white">
+                    <div className="hidden md:flex flex-1 flex-col justify-center items-center p-6 z-10 relative overflow-hidden bg-gradient-to-b from-slate-50 to-white">
                         {/* Decorative Background Elements */}
                         <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[500px] h-[500px] bg-blue-50 rounded-full blur-[100px] opacity-50 pointer-events-none"></div>
 
@@ -698,7 +573,7 @@ export const POS: React.FC = () => {
                     </div>
 
                     {/* 3. SEARCH BAR INTEGRATED */}
-                    <div className="px-6 pb-6 pt-2 z-20 shrink-0 w-full max-w-5xl mx-auto">
+                    <div className="px-3 pb-3 md:px-6 md:pb-6 pt-2 z-40 shrink-0 w-full max-w-5xl mx-auto">
                         <form onSubmit={handleSearch} className="relative group">
                             <div className="absolute inset-y-0 left-0 pl-6 flex items-center pointer-events-none">
                                 <Search className="text-blue-500 group-focus-within:text-blue-600 transition-colors" size={24} />
@@ -707,7 +582,7 @@ export const POS: React.FC = () => {
                                 ref={searchInputRef}
                                 value={search}
                                 onChange={handleInput}
-                                className="block w-full pl-14 pr-6 py-4 border-2 border-slate-200 rounded-2xl leading-5 bg-white placeholder-slate-300 focus:outline-none focus:border-blue-500 focus:ring-8 focus:ring-blue-500/10 text-xl font-black transition-all shadow-2xl group-hover:border-slate-300"
+                                className="block w-full pl-14 pr-6 py-3 md:py-4 border-2 border-slate-200 rounded-2xl leading-5 bg-white placeholder-slate-300 focus:outline-none focus:border-blue-500 focus:ring-8 focus:ring-blue-500/10 text-base md:text-xl font-black transition-all shadow-2xl group-hover:border-slate-300"
                                 placeholder="Digitar código ou nome (F1)"
                                 autoComplete="off"
                             />
@@ -718,12 +593,12 @@ export const POS: React.FC = () => {
                             </div>
 
                             {suggestions.length > 0 && (
-                                <div className="absolute bottom-full left-0 w-full mb-4 bg-white/95 backdrop-blur-xl rounded-2xl shadow-[0_20px_50px_rgba(0,0,0,0.2)] border border-slate-200 overflow-hidden z-50 animate-fadeInUp origin-bottom">
+                                <div className="absolute top-full md:top-auto md:bottom-full left-0 w-full md:mb-4 bg-white/95 backdrop-blur-xl rounded-2xl shadow-[0_20px_50px_rgba(0,0,0,0.2)] border border-slate-200 overflow-hidden z-50 animate-fadeInUp origin-bottom">
                                     <div className="bg-slate-900 px-6 py-3 text-[10px] font-black text-white uppercase flex justify-between tracking-widest">
                                         <span>Produtos Sugeridos</span>
                                         <span className="opacity-50">Selecione para adicionar</span>
                                     </div>
-                                    <div className="max-h-[400px] overflow-y-auto custom-scrollbar">
+                                    <div className="max-h-48 md:max-h-[400px] overflow-y-auto custom-scrollbar">
                                         {suggestions.map((p, idx) => (
                                             <button
                                                 key={p.id}
@@ -752,24 +627,23 @@ export const POS: React.FC = () => {
                     </div>
 
                     {/* 4. BOTTOM: TOTAL & PAY */}
-                    <div className="bg-slate-900 p-6 z-20 text-white shadow-[0_-10px_40px_rgba(0,0,0,0.3)] shrink-0 border-t border-white/5">
+                    <div className="bg-slate-900 p-3 sm:p-6 z-20 text-white shadow-[0_-10px_40px_rgba(0,0,0,0.3)] shrink-0 border-t border-white/5">
                         <div className="flex justify-between items-center mb-4">
                             <div className="flex flex-col">
                                 <span className="text-blue-400 font-black uppercase tracking-[0.3em] text-[9px] mb-1">Total a Pagar</span>
                                 <span className="text-slate-500 text-[10px] font-bold uppercase tracking-widest">{cartControl.cart.length} Itens no carrinho</span>
                             </div>
-                            <div className="text-5xl font-black tracking-tighter text-white drop-shadow-2xl">
+                            <div className="text-3xl sm:text-5xl font-black tracking-tighter text-white drop-shadow-2xl">
                                 {formatCurrency(cartControl.total)}
                             </div>
                         </div>
                         <button
-                            disabled={!cashRegister.register || cartControl.cart.length === 0}
+                            disabled={!cashRegister.register || cartControl.total <= 0}
                             onClick={() => {
                                 setPaymentSubView('METHODS');
-                                setCashReceived('');
                                 setActiveModal('PAYMENT');
                             }}
-                            className="w-full py-4 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-20 disabled:grayscale disabled:cursor-not-allowed text-white text-2xl font-black uppercase tracking-widest rounded-2xl shadow-[0_10px_30px_rgba(16,185,129,0.3)] transition-all transform hover:-translate-y-1 active:scale-[0.98] flex items-center justify-center gap-4 group"
+                            className="w-full py-3 md:py-4 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-20 disabled:grayscale disabled:cursor-not-allowed text-white text-base sm:text-2xl font-black uppercase tracking-widest rounded-2xl shadow-[0_10px_30px_rgba(16,185,129,0.3)] transition-all transform hover:-translate-y-1 active:scale-[0.98] flex items-center justify-center gap-4 group"
                         >
                             <span>Finalizar Venda</span>
                             <div className="flex items-center gap-2">
@@ -808,31 +682,31 @@ export const POS: React.FC = () => {
             {/* OPEN REGISTER MODAL */}
             {
                 cashRegister.modal === 'OPEN_BOX' && (
-                    <div className="fixed inset-0 bg-slate-950/80 z-50 flex items-center justify-center backdrop-blur-xl animate-fadeIn">
+                    <ModalOverlay label="Abertura de Caixa" onClose={() => cashRegister.setModal('NONE')}>
                         <div className="bg-white rounded-[2.5rem] w-full max-w-xl shadow-[0_30px_100px_rgba(0,0,0,0.4)] animate-scaleIn overflow-hidden border border-white/20">
-                            <div className="bg-slate-50/50 p-10 border-b border-slate-100 flex justify-between items-center">
+                            <div className="bg-slate-50/50 p-4 sm:p-6 border-b border-slate-100 flex justify-between items-center">
                                 <div className="flex items-center gap-5">
-                                    <div className="p-4 bg-blue-600 rounded-3xl text-white shadow-lg shadow-blue-200 rotate-3"><Lock size={28} /></div>
+                                    <div className="hidden sm:block p-4 bg-blue-600 rounded-3xl text-white shadow-lg shadow-blue-200 rotate-3"><Lock size={28} /></div>
                                     <div>
                                         <h2 className="text-2xl font-black text-slate-900 tracking-tight">Abertura de Caixa</h2>
                                         <p className="text-xs text-slate-400 font-bold uppercase tracking-widest mt-1">Inicie seu turno de trabalho</p>
                                     </div>
                                 </div>
-                                <div className="text-right">
+                                <div className="hidden sm:block text-right">
                                     <p className="text-sm font-black text-slate-700 flex items-center justify-end gap-2"><Calendar size={16} className="text-blue-500" /> {new Date().toLocaleDateString()}</p>
                                     <p className="text-xs text-slate-400 font-bold flex items-center justify-end gap-2 mt-1"><Clock size={14} /> {new Date().toLocaleTimeString().slice(0, 5)}</p>
                                 </div>
                             </div>
-                            <div className="p-12">
+                            <div className="p-4 sm:p-6">
                                 <div className="mb-12">
                                     <label className="block text-slate-400 font-black mb-4 text-[10px] uppercase tracking-[0.3em] text-center">Informe o Fundo de Troco (R$)</label>
                                     <div className="relative max-w-xs mx-auto">
                                         <input
-                                            autoFocus
-                                            type="number"
+                                            data-initial-focus
+                                            type="number" min="0" step="0.01" inputMode="decimal"
                                             value={cashRegister.openingBalance}
                                             onChange={e => cashRegister.setOpeningBalance(e.target.value)}
-                                            className="w-full text-center text-5xl py-6 font-black border-none bg-slate-50 focus:ring-0 text-slate-900 rounded-[2rem] shadow-inner placeholder-slate-200"
+                                            className="w-full text-center text-3xl py-6 font-black border-none bg-slate-50 focus:ring-0 text-slate-900 rounded-[2rem] shadow-inner placeholder-slate-200"
                                             placeholder="0,00"
                                         />
                                         <div className="absolute -bottom-2 left-1/2 -translate-x-1/2 w-24 h-1 bg-blue-500 rounded-full shadow-[0_0_15px_rgba(59,130,246,0.5)]"></div>
@@ -840,7 +714,7 @@ export const POS: React.FC = () => {
                                 </div>
                                 <button
                                     onClick={cashRegister.openRegister}
-                                    className="w-full py-6 text-xl font-black shadow-2xl bg-slate-900 hover:bg-blue-600 text-white rounded-3xl transition-all transform hover:-translate-y-1 active:scale-95 uppercase tracking-widest"
+                                    className="w-full py-4 text-base font-black shadow-2xl bg-slate-900 hover:bg-blue-600 text-white rounded-3xl transition-all transform hover:-translate-y-1 active:scale-95 uppercase tracking-widest"
                                 >
                                     Confirmar Abertura
                                 </button>
@@ -849,20 +723,20 @@ export const POS: React.FC = () => {
                                 </div>
                             </div>
                         </div>
-                    </div>
+                    </ModalOverlay>
                 )
             }
 
             {/* CLOSE REGISTER MODAL */}
             {
                 cashRegister.modal === 'CLOSE_BOX' && cashRegister.closingSummary && (
-                    <div className="fixed inset-0 bg-slate-950/90 z-50 flex items-center justify-center p-6 backdrop-blur-xl animate-fadeIn">
+                    <ModalOverlay label="Fechamento de Caixa" onClose={() => cashRegister.setModal('NONE')}>
                         <div className="bg-white rounded-[3rem] w-full max-w-xl shadow-[0_50px_150px_rgba(0,0,0,0.5)] animate-scaleIn overflow-hidden border border-white/20">
-                            <div className="bg-slate-50/50 p-10 border-b border-slate-100 flex justify-between items-center">
+                            <div className="bg-slate-50/50 p-4 sm:p-6 border-b border-slate-100 flex justify-between items-center">
                                 <div className="flex items-center gap-5">
-                                    <div className="p-4 bg-red-600 rounded-3xl text-white shadow-lg shadow-red-200 rotate-3"><AlertOctagon size={28} /></div>
+                                    <div className="hidden sm:block p-4 bg-red-600 rounded-3xl text-white shadow-lg shadow-red-200 rotate-3"><AlertOctagon size={28} /></div>
                                     <div>
-                                        <h2 className="text-2xl font-black text-slate-900 tracking-tight">Fechamento de Caixa</h2>
+                                        <h2 className="text-lg sm:text-2xl font-black text-slate-900 tracking-tight">Fechamento de Caixa</h2>
                                         <p className="text-xs text-slate-400 font-bold uppercase tracking-widest mt-1">Encerramento do turno</p>
                                     </div>
                                 </div>
@@ -870,71 +744,72 @@ export const POS: React.FC = () => {
                                     <X size={24} />
                                 </button>
                             </div>
-                            <div className="p-12">
+                            <div className="p-4 sm:p-6">
                                 <button type="button" onClick={() => setShowClosingDetails(previous => !previous)}
                                     aria-expanded={showClosingDetails} className="mb-4 text-sm font-bold text-blue-700">
                                     {showClosingDetails ? 'Ocultar resumo do caixa' : 'Consultar resumo do caixa'}
                                 </button>
                                 {showClosingDetails && (
-                                    <div className="space-y-4 mb-10">
-                                        <div className="flex justify-between items-center bg-slate-50 p-4 rounded-2xl border border-slate-100">
+                                    <div className="space-y-1 mb-4">
+                                        <div className="flex justify-between items-center bg-slate-50 p-2 rounded-2xl border border-slate-100">
                                             <span className="text-slate-500 font-bold uppercase text-[10px] tracking-widest">Fundo de Abertura</span>
                                             <span className="font-black text-lg">{formatCurrency(cashRegister.closingSummary.opening)}</span>
                                         </div>
-                                        <div className="flex justify-between items-center bg-emerald-50/50 p-4 rounded-2xl border border-emerald-100 text-emerald-700">
+                                        <div className="flex justify-between items-center bg-emerald-50/50 p-2 rounded-2xl border border-emerald-100 text-emerald-700">
                                             <span className="flex items-center gap-2 font-bold uppercase text-[10px] tracking-widest"><TrendingUp size={14} /> Vendas em Dinheiro</span>
                                             <span className="font-black text-lg">+ {formatCurrency(cashRegister.closingSummary.salesCash)}</span>
                                         </div>
-                                        <div className="flex justify-between items-center bg-blue-50/50 p-4 rounded-2xl border border-blue-100 text-blue-700">
+                                        <div className="flex justify-between items-center bg-blue-50/50 p-2 rounded-2xl border border-blue-100 text-blue-700">
                                             <span className="flex items-center gap-2 font-bold uppercase text-[10px] tracking-widest"><TrendingUp size={14} /> Suprimentos</span>
                                             <span className="font-black text-lg">+ {formatCurrency(cashRegister.closingSummary.supply)}</span>
                                         </div>
-                                        <div className="flex justify-between items-center bg-red-50/50 p-4 rounded-2xl border border-red-100 text-red-700">
+                                        <div className="flex justify-between items-center bg-red-50/50 p-2 rounded-2xl border border-red-100 text-red-700">
                                             <span className="flex items-center gap-2 font-bold uppercase text-[10px] tracking-widest"><TrendingDown size={14} /> Sangrias</span>
                                             <span className="font-black text-lg">- {formatCurrency(cashRegister.closingSummary.bleed)}</span>
                                         </div>
+                                        <p className="flex justify-between font-bold">Saldo esperado <span>{formatCurrency(cashRegister.closingSummary.calculated)}</span></p>
                                     </div>
 
                                 )}
-                                <div className="bg-slate-900 p-8 rounded-[2rem] mb-10 shadow-2xl">
+                                <div className="bg-slate-900 p-4 rounded-[2rem] mb-4 shadow-2xl">
                                     <label className="block text-blue-400 font-black mb-4 text-[10px] uppercase tracking-[0.3em] text-center">Conferência Física (Gaveta)</label>
                                     <div className="relative max-w-xs mx-auto">
                                         <input
-                                            autoFocus
-                                            type="number"
+                                            data-initial-focus
+                                            type="number" min="0" step="0.01" inputMode="decimal"
                                             value={cashRegister.closingCount}
                                             onChange={e => cashRegister.setClosingCount(e.target.value)}
-                                            className="w-full text-center text-5xl py-4 font-black border-none bg-white/5 focus:ring-0 text-white rounded-2xl placeholder-white/10"
+                                            className="w-full text-center text-3xl py-4 font-black border-none bg-white/5 focus:ring-0 text-white rounded-2xl placeholder-white/10"
                                             placeholder="0,00"
                                         />
                                         <div className="absolute -bottom-2 left-1/2 -translate-x-1/2 w-24 h-1 bg-blue-500 rounded-full shadow-lg"></div>
                                     </div>
-                                    {showClosingDetails && cashRegister.closingCount && (
-                                        <div className="text-center mt-6 text-sm font-black uppercase tracking-widest ${(parseFloat(cashRegister.closingCount.replace(',', '.')) - cashRegister.closingSummary.calculated) >= -0.01 ? 'text-emerald-400' : 'text-red-400'}">
-                                            Diferença: {formatCurrency(parseFloat(cashRegister.closingCount.replace(',', '.')) - cashRegister.closingSummary.calculated)}
+                                    {showClosingDetails && difference !== null && (
+                                        <div className={`text-center mt-3 font-bold ${difference === 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                                            Diferença: {formatCurrency(difference)}
                                         </div>
                                     )}
                                 </div>
 
                                 <button
-                                    onClick={() => setConfirmState({ isOpen: true, title: 'Fechar Caixa', message: 'Deseja realmente fechar o caixa agora?', variant: 'danger', onConfirm: handleConfirmCloseRegister })}
-                                    className="w-full py-6 text-xl font-black shadow-2xl bg-red-600 hover:bg-red-700 text-white rounded-3xl transition-all transform hover:-translate-y-1 active:scale-95 uppercase tracking-widest"
+                                    disabled={!validCount} onClick={() => setConfirmState({ isOpen: true, title: 'Fechar Caixa', message: 'Deseja realmente fechar o caixa agora?', variant: 'danger', onConfirm: handleConfirmCloseRegister })}
+                                    className="w-full py-4 text-base font-black shadow-2xl bg-red-600 hover:bg-red-700 text-white rounded-3xl transition-all transform hover:-translate-y-1 active:scale-95 uppercase tracking-widest"
                                 >
                                     Confirmar Fechamento
                                 </button>
                             </div>
                         </div>
-                    </div>
+                    </ModalOverlay>
                 )
             }
 
             {/* PRINT RECEIPT MODAL */}
             {
                 activeModal === 'PRINT_RECEIPT' && ((lastSale && printType === 'SALE') || (cashRegister.closedRegisterData && printType === 'CLOSING')) && (
-                    <div className="fixed inset-0 bg-slate-950/90 z-50 flex items-center justify-center p-6 backdrop-blur-xl animate-fadeIn">
-                        <div className="bg-white rounded-[3rem] w-full max-w-5xl h-[90vh] flex shadow-[0_50px_150px_rgba(0,0,0,0.5)] overflow-hidden animate-scaleIn border border-white/20">
-                            <div className="w-1/2 bg-slate-100 p-12 overflow-y-auto flex justify-center shadow-inner">
-                                <div className="bg-white shadow-2xl w-[80mm] min-h-[120mm] p-6 text-[10px] font-mono leading-tight text-slate-800 border-t-8 border-slate-900">
+                    <ModalOverlay label="Comprovante" onClose={closePrintModal}>
+                        <div className="bg-white rounded-[3rem] w-full max-w-5xl flex flex-col md:flex-row shadow-[0_50px_150px_rgba(0,0,0,0.5)] overflow-hidden animate-scaleIn border border-white/20">
+                            <div className="w-full md:w-1/2 bg-slate-100 p-3 sm:p-6 flex items-start justify-center shadow-inner">
+                                <div className="bg-white shadow-2xl w-[80mm] max-w-full min-h-[120mm] p-6 text-[10px] font-mono leading-tight text-slate-800 border-t-8 border-slate-900">
                                     {printType === 'SALE' && lastSale ? (
                                         <>
                                             <div className="text-center mb-4">
@@ -952,8 +827,9 @@ export const POS: React.FC = () => {
                                                 <thead><tr className="border-b border-slate-900"><th className="text-left py-1">ITEM</th><th className="text-right py-1">QTD</th><th className="text-right py-1">TOTAL</th></tr></thead>
                                                 <tbody>{lastSale.items.map((item, idx) => (<tr key={idx} className="border-b border-slate-100"><td className="py-1 truncate max-w-[35mm] uppercase font-bold">{item.name}</td><td className="text-right py-1">{item.qty}</td><td className="text-right py-1 font-bold">{item.total.toFixed(2)}</td></tr>))}</tbody>
                                             </table>
+                                            {lastSale.discount > 0 && <div className="flex justify-between"><span>DESCONTOS</span><span>-{formatCurrency(lastSale.discount)}</span></div>}
                                             <div className="flex justify-between font-black text-sm mb-1"><span>TOTAL R$</span><span>{lastSale.total.toFixed(2).replace('.', ',')}</span></div>
-                                            <div className="flex justify-between text-[9px] mb-3"><span>FORMA PGTO</span><span className="font-bold uppercase">{lastSale.paymentMethod}</span></div>
+                                            <div className="flex justify-between text-[9px] mb-3"><span>FORMA PGTO</span><span className="font-bold uppercase">{lastSale.payments && lastSale.payments.length > 1 ? 'MÚLTIPLO' : lastSale.paymentMethod}</span></div>
                                             {lastSale.payments && lastSale.payments.length > 1 ? (
                                                 lastSale.payments.map((p, idx) => (
                                                     <div key={idx} className="flex justify-between text-[8px] ml-2"><span>{p.method === 'CASH' ? 'Dinheiro' : p.method === 'PIX' ? 'PIX' : p.method === 'CREDIT' ? 'Crédito' : 'Débito'}</span><span>{formatCurrency(p.amount)}</span></div>
@@ -979,41 +855,46 @@ export const POS: React.FC = () => {
                                             <div className="border-b border-slate-900 mb-4"></div>
                                             <div className="space-y-3">
                                                 <div className="flex justify-between"><span>(+) FUNDO ABERTURA</span><span className="font-bold">{formatCurrency(cashRegister.closedRegisterData.openingBalance)}</span></div>
-                                                <div className="flex justify-between text-blue-600"><span>(+) TOTAL VENDAS</span><span className="font-bold">{formatCurrency(cashRegister.closedRegisterData.currentBalance - cashRegister.closedRegisterData.openingBalance)}</span></div>
+                                                    {cashRegister.closedSummary ? <>
+                                                    <div className="flex justify-between text-blue-600"><span>TOTAL VENDAS (TODOS OS MEIOS)</span><span>{formatCurrency(cashRegister.closedSummary.totalSales)}</span></div>
+                                                    <div className="flex justify-between"><span>(+) VENDAS EM DINHEIRO</span><span>{formatCurrency(cashRegister.closedSummary.salesCash)}</span></div>
+                                                    <div className="flex justify-between"><span>(+) SUPRIMENTOS</span><span>{formatCurrency(cashRegister.closedSummary.supply)}</span></div>
+                                                    <div className="flex justify-between"><span>(-) SANGRIAS</span><span>{formatCurrency(cashRegister.closedSummary.bleed)}</span></div>
+                                                </> : <p>Resumo das vendas indisponível</p>}
                                                 <div className="flex justify-between font-black text-xs pt-2 border-t border-slate-200"><span>(=) SALDO SISTEMA</span><span>{formatCurrency(cashRegister.closedRegisterData.currentBalance)}</span></div>
                                                 <div className="flex justify-between font-black text-xs"><span>(=) SALDO FÍSICO</span><span>{formatCurrency(cashRegister.closedRegisterData.finalCount || 0)}</span></div>
                                                 <div className="flex justify-between font-black text-sm pt-3 border-t-2 border-slate-900"><span>DIFERENÇA</span><span className={cashRegister.closedRegisterData.difference! < 0 ? 'text-red-600' : 'text-emerald-600'}>{formatCurrency(cashRegister.closedRegisterData.difference || 0)}</span></div>
                                             </div>
-                                            <div className="mt-16 text-center text-[8px] uppercase font-black border-t border-dashed border-slate-300 pt-8"><p className="mb-10">Assinatura do Responsável</p><p>_______________________________________</p></div>
+                                            <div className="mt-6 text-center text-[8px] uppercase font-black border-t border-dashed border-slate-300 pt-8"><p className="mb-4">Assinatura do Responsável</p><p>_______________________________________</p></div>
                                         </>
                                     )
                                     )}
                                 </div>
                             </div>
-                            <div className="w-1/2 p-16 bg-white flex flex-col justify-between relative overflow-hidden">
+                            <div className="w-full md:w-1/2 p-5 sm:p-8 bg-white flex flex-col justify-between relative overflow-hidden">
                                 {/* Decorative Background */}
                                 <div className="absolute top-0 left-0 w-96 h-96 bg-emerald-500/5 rounded-full blur-[100px] -ml-48 -mt-48"></div>
 
                                 <div className="relative z-10">
-                                    <div className="flex items-center gap-5 mb-10">
-                                        <div className="p-5 bg-emerald-100 text-emerald-600 rounded-[2rem] shadow-lg shadow-emerald-50 animate-bounce">
+                                    <div className="flex items-center gap-5 mb-4">
+                                        <div className="hidden sm:block p-3 bg-emerald-100 text-emerald-600 rounded-[2rem] shadow-lg shadow-emerald-50 animate-bounce">
                                             <CheckCircle size={48} />
                                         </div>
                                         <div>
-                                            <h2 className="text-4xl font-black text-slate-900 tracking-tight">{printType === 'SALE' ? 'Venda Concluída!' : 'Caixa Encerrado!'}</h2>
+                                            <h2 className="text-2xl font-black text-slate-900 tracking-tight">{printType === 'SALE' ? 'Venda Concluída!' : 'Caixa Encerrado!'}</h2>
                                             <p className="text-slate-400 font-bold uppercase tracking-widest text-xs mt-1">Operação realizada com sucesso</p>
                                         </div>
                                     </div>
 
                                     {printType === 'SALE' && (
-                                        <div className="space-y-6">
+                                        <div className="space-y-3">
                                             <p className="text-slate-500 font-medium text-lg">Escolha o formato do comprovante:</p>
                                             <div className="grid grid-cols-1 gap-4">
                                                 {[
                                                     { id: 'NFCE', title: 'Nota Fiscal (NFC-e)', desc: 'Documento fiscal oficial com QR Code', icon: <FileText size={28} />, color: 'blue' },
                                                     { id: 'RECIBO', title: 'Recibo Simples', desc: 'Comprovante não fiscal para o cliente', icon: <Printer size={28} />, color: 'slate' }
                                                 ].map(t => (
-                                                    <label key={t.id} className={`flex items-center gap-5 p-6 border-2 rounded-[2rem] cursor-pointer transition-all duration-300 group ${receiptType === t.id ? `border-${t.color}-500 bg-${t.color}-50 shadow-xl shadow-${t.color}-100` : 'border-slate-100 hover:border-slate-200 bg-slate-50/50'}`}>
+                                                    <label key={t.id} className={`flex items-center gap-3 p-3 border-2 rounded-[2rem] cursor-pointer transition-all duration-300 group ${receiptType === t.id ? `border-${t.color}-500 bg-${t.color}-50 shadow-xl shadow-${t.color}-100` : 'border-slate-100 hover:border-slate-200 bg-slate-50/50'}`}>
                                                         <input type="radio" name="receiptType" checked={receiptType === t.id} onChange={() => setReceiptType(t.id as any)} className="hidden" />
                                                         <div className={`p-4 rounded-2xl transition-colors ${receiptType === t.id ? `bg-${t.color}-500 text-white` : 'bg-white text-slate-400 group-hover:text-slate-600'}`}>
                                                             {t.icon}
@@ -1035,7 +916,7 @@ export const POS: React.FC = () => {
                                 <div className="space-y-4 relative z-10">
                                     <button
                                         onClick={handlePrint}
-                                        className="w-full py-6 bg-slate-900 hover:bg-blue-600 text-white text-xl font-black rounded-[2rem] shadow-2xl transition-all transform hover:-translate-y-1 active:scale-95 flex items-center justify-center gap-4 uppercase tracking-widest"
+                                        className="w-full py-3 bg-slate-900 hover:bg-blue-600 text-white text-base font-black rounded-[2rem] shadow-2xl transition-all transform hover:-translate-y-1 active:scale-95 flex items-center justify-center gap-4 uppercase tracking-widest"
                                     >
                                         <Printer size={28} />
                                         Imprimir {printType === 'SALE' ? (receiptType === 'NFCE' ? 'NFC-e' : 'Recibo') : 'Relatório'}
@@ -1044,7 +925,7 @@ export const POS: React.FC = () => {
                                         <button
                                             onClick={handleEmitirNFCe}
                                             disabled={fiscalLoading}
-                                            className="w-full py-6 bg-blue-600 hover:bg-blue-700 text-white text-xl font-black rounded-[2rem] shadow-2xl transition-all transform hover:-translate-y-1 active:scale-95 flex items-center justify-center gap-4 uppercase tracking-widest"
+                                            className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white text-base font-black rounded-[2rem] shadow-2xl transition-all transform hover:-translate-y-1 active:scale-95 flex items-center justify-center gap-4 uppercase tracking-widest"
                                         >
                                             <Zap size={28} />
                                             {fiscalLoading ? 'Emitindo...' : 'Emitir NFC-e (ACBr)'}
@@ -1059,196 +940,61 @@ export const POS: React.FC = () => {
                                 </div>
                             </div>
                         </div>
-                    </div>
+                    </ModalOverlay>
                 )
             }
 
             {/* PAYMENT MODAL */}
             {
                 activeModal === 'PAYMENT' && (
-                    <div className="fixed inset-0 bg-slate-950/90 z-50 flex items-center justify-center p-6 backdrop-blur-xl animate-fadeIn">
-                        <div className="bg-white rounded-[3rem] w-full max-w-6xl h-[85vh] flex shadow-[0_50px_150px_rgba(0,0,0,0.5)] animate-scaleIn overflow-hidden border border-white/20">
-                            <div className="w-1/3 bg-slate-900 p-12 flex flex-col justify-between text-white relative overflow-hidden">
-                                {/* Decorative Background */}
-                                <div className="absolute top-0 right-0 w-64 h-64 bg-blue-600/20 rounded-full blur-[80px] -mr-32 -mt-32"></div>
-
-                                <div className="relative z-10">
-                                    <h3 className="text-blue-400 font-black uppercase tracking-[0.3em] mb-4 text-xs">Resumo do Pagamento</h3>
-                                    <p className="text-7xl font-black tracking-tighter mb-10 drop-shadow-2xl">{formatCurrency(cartControl.total)}</p>
-
-                                    <div className="space-y-6">
-                                        <div className="flex justify-between items-center border-b border-white/10 pb-4">
-                                            <span className="text-slate-400 font-bold uppercase text-[10px] tracking-widest">Total de Itens</span>
-                                            <span className="font-black text-2xl">{cartControl.cart.length}</span>
-                                        </div>
-                                        <div className="flex flex-col border-b border-white/10 pb-4">
-                                            <span className="text-slate-400 font-bold uppercase text-[10px] tracking-widest mb-2">Cliente</span>
-                                            <span className="font-black text-xl text-blue-100 truncate">{selectedCustomer?.name || 'CONSUMIDOR FINAL'}</span>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <button
-                                    onClick={() => setActiveModal('NONE')}
-                                    className="relative z-10 w-full py-5 bg-white/10 hover:bg-white/20 text-white rounded-2xl uppercase font-black tracking-widest transition-all border border-white/10 active:scale-95"
-                                >
-                                    Cancelar (ESC)
-                                </button>
-                            </div>
-
-                            <div className="w-2/3 p-16 bg-white overflow-y-auto relative">
-                                {paymentSubView === 'METHODS' && (
-                                    <div className="animate-fadeIn">
-                                        <h3 className="text-4xl font-black text-slate-900 mb-4 tracking-tight">Forma de Pagamento</h3>
-                                        <p className="text-slate-400 font-bold mb-12 uppercase tracking-widest text-xs">Selecione como o cliente deseja pagar</p>
-
-                                        <div className="grid grid-cols-2 gap-8">
-                                            {[
-                                                { id: 'CASH', label: 'Dinheiro', icon: <DollarSign size={48} />, color: 'emerald', action: () => setPaymentSubView('CASH') },
-                                                { id: 'PIX', label: 'PIX QR Code', icon: <Smartphone size={48} />, color: 'blue', action: handlePixPayment },
-                                                { id: 'MULTI', label: 'Múltiplos', icon: <Copy size={48} />, color: 'orange', action: () => setPaymentSubView('MULTI') },
-                                                { id: 'DEBIT', label: 'Cartão Débito', icon: <CreditCard size={48} />, color: 'slate', action: () => finalizeSale('DEBIT') },
-                                                { id: 'CREDIT', label: 'Cartão Crédito', icon: <CreditCard size={48} />, color: 'purple', action: () => finalizeSale('CREDIT') }
-                                            ].map(m => (
-                                                <button
-                                                    key={m.id}
-                                                    onClick={m.action}
-                                                    className={`h-48 bg-slate-50 hover:bg-white border-2 border-transparent hover:border-${m.color}-500 rounded-[2.5rem] flex flex-col items-center justify-center gap-5 transition-all duration-300 group hover:shadow-2xl hover:shadow-${m.color}-100 transform hover:-translate-y-2`}
-                                                >
-                                                    <div className={`p-5 bg-${m.color}-100 text-${m.color}-600 rounded-3xl group-hover:scale-110 transition-transform duration-300`}>
-                                                        {m.icon}
-                                                    </div>
-                                                    <span className="font-black text-xl text-slate-800 uppercase tracking-widest">{m.label}</span>
-                                                </button>
-                                            ))}
-                                        </div>
-                                    </div>
-                                )}
-
-{paymentSubView === 'MULTI' && (
-                                    <div className="animate-fadeIn flex flex-col h-full">
-                                        <button onClick={() => setPaymentSubView('METHODS')} className="absolute top-10 left-10 flex items-center gap-3 text-xs font-black text-slate-400 hover:text-slate-900 uppercase tracking-widest transition-colors">
-                                            <ChevronsLeft size={20} /> Voltar
-                                        </button>
-
-                                        <div className="text-center mt-4 mb-8">
-                                            <h3 className="text-4xl font-black text-slate-900 mb-2 tracking-tight">Pagamento Múltiplo</h3>
-                                            <p className="text-slate-400 font-bold uppercase tracking-widest text-xs">Adione formas de pagamento</p>
-                                        </div>
-
-                                        <div className="max-w-2xl mx-auto w-full space-y-6">
-                                            <div className="bg-slate-50 p-6 rounded-[2rem] border-2 border-slate-100">
-                                                <div className="flex justify-between items-center mb-4">
-                                                    <span className="text-slate-500 font-bold uppercase text-[10px] tracking-widest">Total a Pagar</span>
-                                                    <span className="font-black text-2xl text-slate-900">{formatCurrency(cartControl.total)}</span>
-                                                </div>
-                                                <div className="flex justify-between items-center mb-4">
-                                                    <span className="text-slate-500 font-bold uppercase text-[10px] tracking-widest">Total Pago</span>
-                                                    <span className="font-black text-2xl text-emerald-600">{formatCurrency(cartControl.total - remainingAmount)}</span>
-                                                </div>
-                                                <div className="flex justify-between items-center">
-                                                    <span className="text-slate-500 font-bold uppercase text-[10px] tracking-widest">Restante</span>
-                                                    <span className={`font-black text-2xl ${remainingAmount > 0 ? 'text-red-500' : 'text-emerald-500'}`}>{formatCurrency(remainingAmount)}</span>
-                                                </div>
-                                            </div>
-
-                                            <div className="grid grid-cols-3 gap-3">
-                                                <button onClick={() => handleAddMultiPayment('CASH')} className="py-4 bg-emerald-50 hover:bg-emerald-100 rounded-2xl font-black transition-all active:scale-95 uppercase text-xs tracking-widest text-emerald-700 border-2 border-emerald-200">
-                                                    + Dinheiro
-                                                </button>
-                                                <button onClick={() => handleAddMultiPayment('PIX')} className="py-4 bg-blue-50 hover:bg-blue-100 rounded-2xl font-black transition-all active:scale-95 uppercase text-xs tracking-widest text-blue-700 border-2 border-blue-200">
-                                                    + PIX
-                                                </button>
-                                                <button onClick={() => handleAddMultiPayment('CREDIT')} className="py-4 bg-purple-50 hover:bg-purple-100 rounded-2xl font-black transition-all active:scale-95 uppercase text-xs tracking-widest text-purple-700 border-2 border-purple-200">
-                                                    + Crédito
-                                                </button>
-                                            </div>
-
-                                            <div className="space-y-3 max-h-60 overflow-y-auto custom-scrollbar pr-2">
-                                                {multiPayments.length === 0 ? (
-                                                    <p className="text-center text-slate-300 font-bold text-xs uppercase tracking-widest py-8">Nenhum pagamento adicionado</p>
-                                                ) : (
-                                                    multiPayments.map((p, idx) => (
-                                                        <div key={idx} className="flex items-center justify-between p-4 bg-white rounded-2xl border-2 border-slate-100 shadow-sm">
-                                                            <div>
-                                                                <span className="font-black text-slate-800 uppercase tracking-widest text-xs">{p.method === 'CASH' ? 'Dinheiro' : p.method === 'PIX' ? 'PIX' : p.method === 'CREDIT' ? 'Crédito' : 'Débito'}</span>
-                                                                <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest">{formatCurrency(p.amount)}</p>
-                                                            </div>
-                                                            <button onClick={() => handleRemoveMultiPayment(idx)} className="p-2 bg-red-50 hover:bg-red-100 rounded-xl text-red-500 transition-all">
-                                                                <Trash2 size={16} />
-                                                            </button>
-                                                        </div>
-                                                    ))
-                                                )}
-                                            </div>
-
-                                            <button
-                                                onClick={handleFinalizeMulti}
-                                                disabled={Math.round(remainingAmount * 100) !== 0 || multiPayments.length === 0}
-                                                className="w-full py-6 bg-slate-900 hover:bg-emerald-600 disabled:opacity-20 text-white text-2xl font-black rounded-[2rem] shadow-2xl transition-all transform hover:-translate-y-1 active:scale-[0.98] uppercase tracking-widest"
-                                            >
-                                                Confirmar Pagamentos
-                                            </button>
-                                        </div>
-                                    </div>
-                                )}
-
-                                {processing && (
-                                    <div className="absolute inset-0 bg-white/90 backdrop-blur-md flex flex-col items-center justify-center gap-6 text-blue-600 z-50">
-                                        <div className="relative">
-                                            <div className="w-24 h-24 border-8 border-blue-100 border-t-blue-600 rounded-full animate-spin"></div>
-                                            <RefreshCcw className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 text-blue-600" size={32} />
-                                        </div>
-                                        <span className="text-2xl font-black uppercase tracking-[0.3em] animate-pulse">Processando...</span>
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-                    </div>
+                    <PaymentDialog total={cartControl.total} count={cartControl.cart.length}
+                        customer={selectedCustomer?.name || 'CONSUMIDOR FINAL'} initialView={paymentSubView}
+                        processing={processing} onPay={finalizeSale} onPix={handlePixPayment}
+                        onClose={() => setActiveModal('NONE')} />
                 )
             }
 
             {/* PIX MODAL (WAITING) */}
             {
                 activeModal === 'PIX_WAITING' && pixData && (
-                    <div className="fixed inset-0 bg-slate-950/90 z-50 flex items-center justify-center p-6 backdrop-blur-xl animate-fadeIn">
-                        <div className="bg-white rounded-[3rem] w-full max-w-lg p-12 shadow-[0_50px_150px_rgba(0,0,0,0.5)] animate-scaleIn text-center border border-white/20">
-                            <div className="mb-8">
+                    <ModalOverlay label="PIX" onClose={() => { if (!processing) setActiveModal('PAYMENT'); }}>
+                        <div className="bg-white rounded-[3rem] w-full max-w-lg p-5 shadow-[0_50px_150px_rgba(0,0,0,0.5)] animate-scaleIn text-center border border-white/20">
+                            <div className="hidden">
                                 <div className="p-6 bg-blue-100 text-blue-600 rounded-[2rem] inline-block shadow-lg shadow-blue-50 animate-pulse-subtle">
                                     <Smartphone size={56} />
                                 </div>
                             </div>
                             <h2 className="text-3xl font-black text-slate-900 mb-2 tracking-tight">Escaneie o QR Code</h2>
-                            <p className="text-slate-400 font-bold uppercase tracking-widest text-[10px] mb-10">Abra o app do seu banco para pagar</p>
+                            <p className="text-slate-400 font-bold uppercase tracking-widest text-[10px] mb-3">Abra o app do seu banco para pagar</p>
 
-                            <div className="bg-white p-6 rounded-[2.5rem] border-2 border-slate-100 inline-block mb-10 shadow-inner">
-                                <img src={pixData.img} alt="QR Code Pix" className="w-64 h-64" />
+                            <div className="bg-white p-2 rounded-[2.5rem] border-2 border-slate-100 inline-block mb-3 shadow-inner">
+                                <img src={pixData.img} alt="QR Code Pix" className="w-44 h-44 sm:w-52 sm:h-52" />
                             </div>
 
-                            <div className="mb-10 bg-slate-50 p-6 rounded-3xl border border-slate-100">
+                            <div className="mb-3 bg-slate-50 p-2 rounded-3xl border border-slate-100">
                                 <p className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] mb-2">Valor Total</p>
-                                <p className="text-5xl font-black text-blue-600 tracking-tighter">{formatCurrency(cartControl.total)}</p>
+                                <p className="text-3xl font-black text-blue-600 tracking-tighter">{formatCurrency(cartControl.total)}</p>
                             </div>
 
                             <div className="space-y-4">
                                 <div className="relative group">
                                     <input readOnly value={pixData.payload} className="w-full pl-6 pr-16 py-4 bg-slate-100 rounded-2xl text-[10px] font-mono truncate border-2 border-transparent focus:border-blue-500 transition-all" />
-                                    <button onClick={copyPixPayload} className="absolute right-3 top-1/2 -translate-y-1/2 p-2.5 bg-white hover:bg-blue-600 hover:text-white rounded-xl shadow-md transition-all active:scale-90">
+                                    <button aria-label="Copiar código PIX" onClick={copyPixPayload} className="absolute right-3 top-1/2 -translate-y-1/2 p-2.5 bg-white hover:bg-blue-600 hover:text-white rounded-xl shadow-md transition-all active:scale-90">
                                         <Copy size={18} />
                                     </button>
                                 </div>
                                 <button
-                                    onClick={() => finalizeSale('PIX')}
-                                    className="w-full py-6 bg-slate-900 hover:bg-emerald-600 text-white text-xl font-black rounded-[2rem] shadow-2xl transition-all transform hover:-translate-y-1 active:scale-95 uppercase tracking-widest"
+                                    disabled={processing} onClick={() => finalizeSale('PIX')}
+                                    className="w-full py-3 bg-slate-900 hover:bg-emerald-600 text-white text-sm font-black rounded-[2rem] shadow-2xl transition-all transform hover:-translate-y-1 active:scale-95 uppercase tracking-widest"
                                 >
                                     Confirmar recebimento manualmente
                                 </button>
-                                <button onClick={() => setActiveModal('PAYMENT')} className="text-slate-400 hover:text-red-500 font-black uppercase tracking-widest text-[10px] transition-colors">
+                                <button disabled={processing} onClick={() => setActiveModal('PAYMENT')} className="text-slate-400 hover:text-red-500 font-black uppercase tracking-widest text-[10px] transition-colors">
                                     Cancelar Operação
                                 </button>
                             </div>
                         </div>
-                    </div>
+                    </ModalOverlay>
                 )
             }
 
@@ -1336,7 +1082,7 @@ export const POS: React.FC = () => {
                                 {[
                                     { label: 'Suprimento', icon: <PlusCircle size={32} />, color: 'emerald', action: () => { setActiveModal('NONE'); cashRegister.openGenericModal('SUPRIMENTO'); } },
                                     { label: 'Sangria', icon: <MinusCircle size={32} />, color: 'red', action: () => { setActiveModal('NONE'); cashRegister.openGenericModal('SANGRIA'); } },
-                                    { label: 'Fechar Caixa', icon: <Lock size={32} />, color: 'slate', action: () => { setActiveModal('NONE'); setShowClosingDetails(false); void cashRegister.closeRegister(); } },
+                                    { label: 'Fechar Caixa', icon: <Lock size={32} />, color: 'slate', action: () => { setActiveModal('NONE'); setShowClosingDetails(false); void cashRegister.closeRegister().catch(() => showAlert('Não foi possível consultar os valores do caixa.')); } },
                                     { label: 'Limpar Carrinho', icon: <Trash2 size={32} />, color: 'orange', action: () => { cartControl.clearCart(); setActiveModal('NONE'); } },
                                     { label: 'Último Cupom', icon: <History size={32} />, color: 'blue', action: () => { if (lastSale) { setPrintType('SALE'); setActiveModal('PRINT_RECEIPT'); } else { showAlert('Nenhuma venda realizada nesta sessão.', 'Aviso', 'info'); } } },
                                     ...(cashRegister.closedRegisterData ? [{ label: 'Comprovante de Fechamento', icon: <Printer size={32} />, color: 'blue', action: () => { setPrintType('CLOSING'); setActiveModal('PRINT_RECEIPT'); } }] : []),

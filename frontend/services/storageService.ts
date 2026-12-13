@@ -324,7 +324,21 @@ createSale: async (sale: ISale & { payments?: { method: string; amount: number }
 
   getRegisterSummary: async (registerId: string) => {
     try {
-      return await apiService.get(`/register/${registerId}/summary`);
+      const { register, transactions, totalSales } = await apiService.get(`/register/${registerId}/summary`);
+      const sum = (type: string) => transactions.reduce(
+        (cents: number, tx: ICashTransaction) =>
+          tx.type === type ? cents + Math.round(Number(tx.amount) * 100) : cents, 0
+      ) / 100;
+      const summary = {
+        opening: Number(register.openingBalance ?? register.opening_balance),
+        calculated: Number(register.currentBalance ?? register.current_balance),
+        salesCash: sum('SALE'),
+        supply: sum('SUPPLY'),
+        bleed: sum('BLEED'),
+        totalSales: Number(totalSales),
+      };
+      if (!Object.values(summary).every(Number.isFinite)) throw new Error('Resumo de caixa inválido');
+      return summary;
     } catch (error) {
       console.error('Error fetching register summary:', error);
       return null;

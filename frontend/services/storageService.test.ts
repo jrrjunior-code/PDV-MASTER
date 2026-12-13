@@ -21,6 +21,20 @@ const KEY_TOKEN = 'token';
 const KEY_SESSION = 'pdv_master_session';
 
 describe('StorageService', () => {
+  it('separa vendas de todos os meios do saldo físico e das movimentações', async () => {
+    vi.mocked(apiService.get).mockResolvedValue({
+      register: { opening_balance: '100.00', current_balance: '114.50' },
+      transactions: [
+        { type: 'SALE', amount: '8.50' }, { type: 'SALE', amount: 3 },
+        { type: 'SUPPLY', amount: 5 }, { type: 'BLEED', amount: 2 }
+      ],
+      totalSales: '49.80',
+    });
+    expect(await StorageService.getRegisterSummary('turno')).toEqual({
+      opening: 100, calculated: 114.5, salesCash: 11.5, totalSales: 49.8, supply: 5, bleed: 2
+    });
+  });
+
   beforeEach(() => {
     // clearAllMocks preserva implementações, então um mockRejectedValue de um
     // teste vaza para o seguinte; mockReset zera chamadas e comportamento.

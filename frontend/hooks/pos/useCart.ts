@@ -37,6 +37,13 @@ export const useCart = () => {
     return globalDiscount.value;
   }, [globalDiscount, remaining]);
 
+  useEffect(() => {
+    if (!cart.length || remaining <= 0) setGlobalDiscountState(null);
+    else if (globalDiscount?.type === 'AMOUNT' && globalDiscount.value >= remaining) {
+      setGlobalDiscountState(remaining > 0.01 ? { type: 'AMOUNT', value: round2(remaining - 0.01) } : null);
+    }
+  }, [cart.length, remaining, globalDiscount]);
+
   const total = useMemo(() =>
     Math.max(0, round2(remaining - globalDiscountAmount)),
     [remaining, globalDiscountAmount]
