@@ -84,7 +84,8 @@ export const apiService = {
                 },
                 body: data ? JSON.stringify(data) : undefined
             });
-            if (response.status === 401) {
+            // 401 no login significa credencial inválida, não sessão expirada.
+            if (response.status === 401 && endpoint !== '/auth/login') {
                 localStorage.removeItem('token');
                 localStorage.removeItem('pdv_master_session');
                 window.location.href = '/#/login';
