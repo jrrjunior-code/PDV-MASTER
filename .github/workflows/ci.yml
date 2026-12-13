@@ -1,6 +1,6 @@
 # CI mínimo do PDV Master (relatório item 30):
-#  1) typecheck real dos dois workspaces (tsc --noEmit)
-#  2) lint do backend
+#  1) typecheck real dos workspaces (tsc --noEmit: backend, frontend e worker)
+#  2) lint do backend e do frontend
 #  3) suíte completa de testes (vitest: backend + frontend) com Postgres no ar
 #     (os testes de integração criam e derrubam bancos próprios pdv_*)
 #  4) build das duas imagens de Docker (válido só de compilar — CLI e posto
@@ -41,7 +41,7 @@ jobs:
       DATABASE_PASSWORD: pdv_master_pass
       DATABASE_SSL: 'false'
       JWT_SECRET: ci-jwt-secret-ci-jwt-secret-ci-jwt-secret-ci-jwt-secret-64-chars
-      JWT_REFRESH_SECRET: ci-jwt-refresh-secret-ci-jwt-refresh-secret-ci-jwt-r-64
+      JWT_REFRESH_SECRET: ci-jwt-refresh-secret-ci-jwt-refresh-secret-ci-jwt-refresh-64-chars
 
     steps:
       - uses: actions/checkout@v4
@@ -54,17 +54,35 @@ jobs:
       - name: Instalar dependências
         run: npm ci
 
+      - name: Instalar dependências do worker
+        run: npm --prefix worker ci
+
       - name: Typecheck backend
         run: npx tsc --noEmit -p backend/tsconfig.json
 
       - name: Typecheck frontend
         run: npx tsc --noEmit -p frontend/tsconfig.json
 
+      - name: Typecheck worker
+        run: npm --prefix worker run typecheck
+
       - name: Lint backend
         run: npm run lint --workspace backend
 
       - name: Lint frontend
         run: npm run lint --workspace frontend
+
+      # O teste de backup usa pg_dump dentro do container Postgres. No runner o
+      # serviço do compose não existe com o nome pdv-master-postgres, então o
+      # nome real do container do serviço é descoberto e exportado para o teste.
+      - name: Preparar pg_dump do serviço Postgres
+        run: |
+          container="$(docker ps --filter 'ancestor=postgres:15-alpine' --format '{{.Names}}' | head -n1)"
+          if [ -z "$container" ]; then
+            echo "::error::container do serviço Postgres não encontrado"
+            exit 1
+          fi
+          echo "PG_DUMP_CMD=docker exec $container pg_dump" >> "$GITHUB_ENV"
 
       - name: Testes (backend + frontend)
         run: npm run test:all

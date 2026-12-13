@@ -18,14 +18,44 @@ const DB = {
     password: process.env.DATABASE_PASSWORD || 'pdv_master_pass',
 };
 
-const dockerAvailable = (() => {
+const DOCKER_CONTAINER = 'pdv-master-postgres';
+
+const commandAvailable = (command: string): boolean => {
     try {
-        execFileSync('docker', ['ps'], { stdio: 'ignore' });
+        execFileSync(command, ['--version'], { stdio: 'ignore' });
         return true;
     } catch {
         return false;
     }
+};
+
+const dockerContainerAvailable = (() => {
+    try {
+        const names = execFileSync(
+            'docker',
+            ['ps', '--filter', `name=^/${DOCKER_CONTAINER}$`, '--format', '{{.Names}}'],
+            { encoding: 'utf8' }
+        );
+        return names.split(/\r?\n/).includes(DOCKER_CONTAINER);
+    } catch {
+        return false;
+    }
 })();
+
+/**
+ * Ordem de preferência do pg_dump:
+ *  1. PG_DUMP_CMD (CI e máquina do lojista — ex.: "docker exec <container> pg_dump")
+ *  2. pg_dump nativo no PATH
+ *  3. pg_dump dentro do container do docker-compose (pdv-master-postgres)
+ * Sem nenhuma opção disponível os testes de dump são pulados.
+ */
+const pgDumpCommand: string | null =
+    process.env.PG_DUMP_CMD ??
+    (commandAvailable('pg_dump')
+        ? 'pg_dump'
+        : dockerContainerAvailable
+          ? `docker exec ${DOCKER_CONTAINER} pg_dump`
+          : null);
 
 let maintenance: Client;
 let db: Client;
@@ -57,13 +87,13 @@ afterAll(async () => {
 }, 30000);
 
 describe('backup com pg_dump (relatório item 14)', () => {
-    it.skipIf(!dockerAvailable)('gera dump .dump no formato custom do pg_dump', async () => {
+    it.skipIf(!pgDumpCommand)('gera dump .dump no formato custom do pg_dump', async () => {
         // No ambiente de teste o pg_dump roda dentro do container do Postgres.
         const result = await createBackup({
             dir: backupDir,
             keep: 5,
             database: dbName,
-            pgDump: 'docker exec pdv-master-postgres pg_dump'
+            pgDump: pgDumpCommand as string
         });
 
         expect(fs.existsSync(result.file)).toBe(true);
@@ -73,7 +103,7 @@ describe('backup com pg_dump (relatório item 14)', () => {
         expect(header).toBe('PGDMP'); // magia do formato custom (-Fc)
     });
 
-    it.skipIf(!dockerAvailable)('mantém apenas os N backups mais recentes (retenção)', async () => {
+    it.skipIf(!pgDumpCommand)('mantém apenas os N backups mais recentes (retenção)', async () => {
         // Arquivos "antigos" para fora da retenção.
         fs.writeFileSync(path.join(backupDir, 'pdv_master_20200101_000000.dump'), 'velho-1');
         fs.writeFileSync(path.join(backupDir, 'pdv_master_20200102_000000.dump'), 'velho-2');
@@ -82,7 +112,7 @@ describe('backup com pg_dump (relatório item 14)', () => {
             dir: backupDir,
             keep: 2,
             database: dbName,
-            pgDump: 'docker exec pdv-master-postgres pg_dump'
+            pgDump: pgDumpCommand as string
         });
 
         const files = fs.readdirSync(backupDir).sort();
@@ -93,7 +123,7 @@ describe('backup com pg_dump (relatório item 14)', () => {
     });
 
     it('sem docker/pg_dump o erro é claro (não gera arquivo vazio)', async () => {
-        if (!dockerAvailable) return; // ambiente sem docker: nada a verificar
+        if (!pgDumpCommand) return; // ambiente sem pg_dump: nada a verificar
 
         await expect(createBackup({
             dir: backupDir,
