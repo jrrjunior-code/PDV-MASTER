@@ -2,7 +2,7 @@
  * Rotas de configurações (porta de backend/src/routes/settings.ts para Hono).
  *
  * Mudanças: express-validator (body/isObject/exists) → zod (padrão do projeto).
- * Tudo o mais — SQL, respostas, status codes — permanece idêntico.
+ * O painel usa a marca padrão quando o arquivo da logo não existe no R2.
  */
 import { Hono } from 'hono';
 import { z } from 'zod';
@@ -23,6 +23,21 @@ const settingValueSchema = z.object({
   value: z.unknown().refine((v) => v !== undefined, { message: 'value é obrigatório' }),
 });
 
+// Preserve a configuração no banco para que uma restauração do arquivo seja automática.
+async function resolveLogo(path: unknown, bucket: R2Bucket) {
+  if (typeof path !== 'string') return path;
+  const match = /^\/(?:api\/)?uploads\/([^/?#]+)(?:[?#].*)?$/.exec(path);
+  if (!match) return path;
+  try {
+    const key = decodeURIComponent(match[1]);
+    if (key.includes('/') || key.includes('..')) return null;
+    return await bucket.head(key) ? path : null;
+  } catch {
+    console.warn('Não foi possível conferir a logomarca no R2');
+    return null;
+  }
+}
+
 // Get all settings
 router.get('/', authenticate, async (c) => {
   try {
@@ -34,6 +49,9 @@ router.get('/', authenticate, async (c) => {
         result[s.key] = s.value;
       }
     });
+    if (result.app_logo_path) {
+      result.app_logo_path = await resolveLogo(result.app_logo_path, c.env.UPLOADS);
+    }
     return c.json(result);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
