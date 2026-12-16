@@ -1,0 +1,62 @@
+[
+  {
+    "sql": "CREATE INDEX idx_sync_retry ON sync_queue(status, retry_count);;"
+  },
+  {
+    "sql": "CREATE UNIQUE INDEX uq_sync_queue_item ON sync_queue(device_id, type, collection, json_extract(data, '$.id'));;"
+  },
+  {
+    "sql": "CREATE INDEX idx_audit_user ON audit_logs(user_id);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_audit_resource ON audit_logs(resource_type, resource_id);;"
+  },
+  {
+    "sql": "CREATE TRIGGER trigger_products_updated_at\n    AFTER UPDATE ON products\n    FOR EACH ROW\n    BEGIN\n        UPDATE products SET updated_at = datetime('now') WHERE id = OLD.id;;"
+  },
+  {
+    "sql": "CREATE TRIGGER trigger_customers_updated_at\n    AFTER UPDATE ON customers\n    FOR EACH ROW\n    BEGIN\n        UPDATE customers SET updated_at = datetime('now') WHERE id = OLD.id;;"
+  },
+  {
+    "sql": "CREATE TRIGGER trigger_financial_updated_at\n    AFTER UPDATE ON financial_records\n    FOR EACH ROW\n    BEGIN\n        UPDATE financial_records SET updated_at = datetime('now') WHERE id = OLD.id;;"
+  },
+  {
+    "sql": "CREATE TRIGGER trigger_suppliers_updated_at\n    AFTER UPDATE ON suppliers\n    FOR EACH ROW\n    BEGIN\n        UPDATE suppliers SET updated_at = datetime('now') WHERE id = OLD.id;;"
+  },
+  {
+    "sql": "CREATE TRIGGER trigger_cash_transactions_balance_delete\n    AFTER DELETE ON cash_transactions\n    FOR EACH ROW\n    BEGIN\n        UPDATE cash_registers\n        SET current_balance = current_balance +\n            CASE OLD.type\n                WHEN 'SALE'   THEN -OLD.amount\n                WHEN 'SUPPLY' THEN -OLD.amount\n                WHEN 'BLEED'  THEN OLD.amount\n                ELSE 0\n            END\n        WHERE id = OLD.register_id;;"
+  },
+  {
+    "sql": "CREATE TRIGGER trigger_products_fts_update\n    AFTER UPDATE ON products\n    FOR EACH ROW\n    BEGIN\n        UPDATE products_fts\n        SET name = NEW.name, description = COALESCE(NEW.description, '')\n        WHERE rowid = NEW.rowid;;"
+  },
+  {
+    "sql": "CREATE TRIGGER trigger_products_fts_delete\n    AFTER DELETE ON products\n    FOR EACH ROW\n    BEGIN\n        DELETE FROM products_fts WHERE rowid = OLD.rowid;;"
+  },
+  {
+    "sql": "PRAGMA journal_mode = WAL;;"
+  },
+  {
+    "sql": "END;;"
+  },
+  {
+    "sql": "END;;"
+  },
+  {
+    "sql": "END;;"
+  },
+  {
+    "sql": "END;;"
+  },
+  {
+    "sql": "END;;"
+  },
+  {
+    "sql": "END;;"
+  },
+  {
+    "sql": "END;;"
+  },
+  {
+    "sql": "END;;"
+  }
+]

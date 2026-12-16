@@ -1,0 +1,131 @@
+[
+  {
+    "sql": "CREATE INDEX idx_products_active ON products(is_active);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_customers_email ON customers(email);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_customers_active ON customers(is_active);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_sales_customer ON sales(customer_id);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_sales_operator ON sales(operator_id);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_sales_register ON sales(register_id);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_sales_fiscal_status ON sales(fiscal_status);;"
+  },
+  {
+    "sql": "CREATE UNIQUE INDEX idx_sales_operator_request ON sales(operator_id, request_id) WHERE request_id IS NOT NULL;;"
+  },
+  {
+    "sql": "CREATE INDEX idx_sale_items_product ON sale_items(product_id);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_cash_registers_status ON cash_registers(status);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_cash_transactions_date ON cash_transactions(date DESC);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_cash_transactions_type ON cash_transactions(type);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_kardex_date ON kardex(date DESC);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_kardex_type ON kardex(type);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_kardex_sale ON kardex(sale_id);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_financial_type_category ON financial_records(type, category);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_financial_status ON financial_records(status);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_financial_supplier ON financial_records(supplier_id) WHERE supplier_id IS NOT NULL;;"
+  },
+  {
+    "sql": "CREATE INDEX idx_suppliers_active ON suppliers(is_active);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_sync_timestamp ON sync_queue(timestamp DESC);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_sync_retry ON sync_queue(status, retry_count);;"
+  },
+  {
+    "sql": "CREATE UNIQUE INDEX uq_sync_queue_item ON sync_queue(device_id, type, collection, json_extract(data, '$.id'));;"
+  },
+  {
+    "sql": "CREATE INDEX idx_audit_user ON audit_logs(user_id);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_audit_resource ON audit_logs(resource_type, resource_id);;"
+  },
+  {
+    "sql": "CREATE TRIGGER trigger_products_updated_at\n    AFTER UPDATE ON products\n    FOR EACH ROW\n    BEGIN\n        UPDATE products SET updated_at = datetime('now') WHERE id = OLD.id;;"
+  },
+  {
+    "sql": "CREATE TRIGGER trigger_customers_updated_at\n    AFTER UPDATE ON customers\n    FOR EACH ROW\n    BEGIN\n        UPDATE customers SET updated_at = datetime('now') WHERE id = OLD.id;;"
+  },
+  {
+    "sql": "CREATE TRIGGER trigger_financial_updated_at\n    AFTER UPDATE ON financial_records\n    FOR EACH ROW\n    BEGIN\n        UPDATE financial_records SET updated_at = datetime('now') WHERE id = OLD.id;;"
+  },
+  {
+    "sql": "CREATE TRIGGER trigger_suppliers_updated_at\n    AFTER UPDATE ON suppliers\n    FOR EACH ROW\n    BEGIN\n        UPDATE suppliers SET updated_at = datetime('now') WHERE id = OLD.id;;"
+  },
+  {
+    "sql": "CREATE TRIGGER trigger_cash_transactions_balance_delete\n    AFTER DELETE ON cash_transactions\n    FOR EACH ROW\n    BEGIN\n        UPDATE cash_registers\n        SET current_balance = current_balance +\n            CASE OLD.type\n                WHEN 'SALE'   THEN -OLD.amount\n                WHEN 'SUPPLY' THEN -OLD.amount\n                WHEN 'BLEED'  THEN OLD.amount\n                ELSE 0\n            END\n        WHERE id = OLD.register_id;;"
+  },
+  {
+    "sql": "CREATE TRIGGER trigger_products_fts_update\n    AFTER UPDATE ON products\n    FOR EACH ROW\n    BEGIN\n        UPDATE products_fts\n        SET name = NEW.name, description = COALESCE(NEW.description, '')\n        WHERE rowid = NEW.rowid;;"
+  },
+  {
+    "sql": "CREATE TRIGGER trigger_products_fts_delete\n    AFTER DELETE ON products\n    FOR EACH ROW\n    BEGIN\n        DELETE FROM products_fts WHERE rowid = OLD.rowid;;"
+  },
+  {
+    "sql": "PRAGMA journal_mode = WAL;;"
+  },
+  {
+    "sql": "END;;"
+  },
+  {
+    "sql": "END;;"
+  },
+  {
+    "sql": "END;;"
+  },
+  {
+    "sql": "END;;"
+  },
+  {
+    "sql": "END;;"
+  },
+  {
+    "sql": "END;;"
+  },
+  {
+    "sql": "END;;"
+  },
+  {
+    "sql": "END;;"
+  },
+  {
+    "sql": "END;;"
+  },
+  {
+    "sql": "END;;"
+  },
+  {
+    "sql": "END;;"
+  }
+]

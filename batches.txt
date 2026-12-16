@@ -1,0 +1,55 @@
+PRAGMA journal_mode = WAL; CREATE INDEX idx_products_active ON products(is_active); CREATE INDEX idx_customers_email ON customers(email); CREATE INDEX idx_customers_active ON customers(is_active); CREATE INDEX idx_sales_customer ON sales(customer_id); CREATE INDEX idx_sales_operator ON sales(operator_id); CREATE INDEX idx_sales_register ON sales(register_id); CREATE INDEX idx_sales_fiscal_status ON sales(fiscal_status); CREATE UNIQUE INDEX idx_sales_operator_request ON sales(operator_id, request_id) WHERE request_id IS NOT NULL; CREATE INDEX idx_sale_items_product ON sale_items(product_id);
+
+---
+
+CREATE INDEX idx_cash_registers_status ON cash_registers(status); CREATE INDEX idx_cash_transactions_date ON cash_transactions(date DESC); CREATE INDEX idx_cash_transactions_type ON cash_transactions(type); CREATE INDEX idx_kardex_date ON kardex(date DESC); CREATE INDEX idx_kardex_type ON kardex(type); CREATE INDEX idx_kardex_sale ON kardex(sale_id); CREATE INDEX idx_financial_type_category ON financial_records(type, category); CREATE INDEX idx_financial_status ON financial_records(status); CREATE INDEX idx_financial_supplier ON financial_records(supplier_id) WHERE supplier_id IS NOT NULL; CREATE INDEX idx_suppliers_active ON suppliers(is_active);
+
+---
+
+CREATE INDEX idx_sync_timestamp ON sync_queue(timestamp DESC); CREATE INDEX idx_sync_retry ON sync_queue(status, retry_count); CREATE UNIQUE INDEX uq_sync_queue_item ON sync_queue(device_id, type, collection, json_extract(data, '$.id')); CREATE INDEX idx_audit_user ON audit_logs(user_id); CREATE INDEX idx_audit_resource ON audit_logs(resource_type, resource_id);     END; CREATE TRIGGER trigger_products_updated_at
+    AFTER UPDATE ON products
+    FOR EACH ROW
+    BEGIN
+        UPDATE products SET updated_at = datetime('now') WHERE id = OLD.id;     END; CREATE TRIGGER trigger_customers_updated_at
+    AFTER UPDATE ON customers
+    FOR EACH ROW
+    BEGIN
+        UPDATE customers SET updated_at = datetime('now') WHERE id = OLD.id;     END;
+
+---
+
+CREATE TRIGGER trigger_financial_updated_at
+    AFTER UPDATE ON financial_records
+    FOR EACH ROW
+    BEGIN
+        UPDATE financial_records SET updated_at = datetime('now') WHERE id = OLD.id;     END; CREATE TRIGGER trigger_suppliers_updated_at
+    AFTER UPDATE ON suppliers
+    FOR EACH ROW
+    BEGIN
+        UPDATE suppliers SET updated_at = datetime('now') WHERE id = OLD.id;     END;     END;     END; CREATE TRIGGER trigger_cash_transactions_balance_delete
+    AFTER DELETE ON cash_transactions
+    FOR EACH ROW
+    BEGIN
+        UPDATE cash_registers
+        SET current_balance = current_balance +
+            CASE OLD.type
+                WHEN 'SALE'   THEN -OLD.amount
+                WHEN 'SUPPLY' THEN -OLD.amount
+                WHEN 'BLEED'  THEN OLD.amount
+                ELSE 0
+            END
+        WHERE id = OLD.register_id;     END;     END; CREATE TRIGGER trigger_products_fts_update
+    AFTER UPDATE ON products
+    FOR EACH ROW
+    BEGIN
+        UPDATE products_fts
+        SET name = NEW.name, description = COALESCE(NEW.description, '')
+        WHERE rowid = NEW.rowid;
+
+---
+
+    END; CREATE TRIGGER trigger_products_fts_delete
+    AFTER DELETE ON products
+    FOR EACH ROW
+    BEGIN
+        DELETE FROM products_fts WHERE rowid = OLD.rowid;     END;

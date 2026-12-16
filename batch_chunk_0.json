@@ -1,0 +1,62 @@
+[
+  {
+    "sql": "CREATE INDEX idx_products_active ON products(is_active);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_customers_email ON customers(email);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_customers_active ON customers(is_active);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_sales_customer ON sales(customer_id);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_sales_operator ON sales(operator_id);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_sales_register ON sales(register_id);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_sales_fiscal_status ON sales(fiscal_status);;"
+  },
+  {
+    "sql": "CREATE UNIQUE INDEX idx_sales_operator_request ON sales(operator_id, request_id) WHERE request_id IS NOT NULL;;"
+  },
+  {
+    "sql": "CREATE INDEX idx_sale_items_product ON sale_items(product_id);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_cash_registers_status ON cash_registers(status);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_cash_transactions_date ON cash_transactions(date DESC);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_cash_transactions_type ON cash_transactions(type);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_kardex_date ON kardex(date DESC);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_kardex_type ON kardex(type);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_kardex_sale ON kardex(sale_id);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_financial_type_category ON financial_records(type, category);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_financial_status ON financial_records(status);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_financial_supplier ON financial_records(supplier_id) WHERE supplier_id IS NOT NULL;;"
+  },
+  {
+    "sql": "CREATE INDEX idx_suppliers_active ON suppliers(is_active);;"
+  },
+  {
+    "sql": "CREATE INDEX idx_sync_timestamp ON sync_queue(timestamp DESC);;"
+  }
+]
