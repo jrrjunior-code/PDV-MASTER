@@ -16,7 +16,7 @@ interface AuthContextType {
   isAuthenticated: boolean;
   loading: boolean;
   login: (email: string, password: string) => Promise<User>;
-  logout: () => void;
+  logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
 }
 
@@ -63,7 +63,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return loggedUser;
   };
 
-  const logout = () => {
+  const logout = async () => {
+    const token = localStorage.getItem('access_token');
+    if (token) {
+      try {
+        // Invalida a sessão no servidor (incrementa token_version).
+        await api.post('/auth/logout', {}, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      } catch {
+        // Token ausente/expirado/inválido: limpa a sessão local de qualquer forma.
+      }
+    }
     localStorage.removeItem('access_token');
     localStorage.removeItem('refresh_token');
     delete api.defaults.headers.common['Authorization'];

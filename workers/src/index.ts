@@ -58,6 +58,51 @@ const formatCest = (value?: string | null): string | null => {
 
 const PAYMENT_METHODS = ['CASH', 'PIX', 'CARD', 'CREDIT', 'DEBIT'] as const;
 
+// Rate limit de falhas de login por IP (KV com TTL; fail-open se KV falhar)
+const LOGIN_RATE_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_RATE_MAX_ATTEMPTS = 20;
+
+const getClientIp = (c: any): string =>
+  (c.req.header('cf-connecting-ip') ||
+    c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ||
+    'unknown').replace(/^::ffff:/, '');
+
+type LoginFailureState = { count: number; resetAt: number };
+
+async function readLoginFailures(env: Env, ip: string): Promise<LoginFailureState | null> {
+  try {
+    const raw = await env.RATE_LIMIT_KV.get(`login:fail:${ip}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as LoginFailureState;
+    if (!parsed || typeof parsed.count !== 'number' || typeof parsed.resetAt !== 'number') return null;
+    if (parsed.resetAt <= Date.now()) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function recordLoginFailure(env: Env, ip: string): Promise<void> {
+  try {
+    const current = await readLoginFailures(env, ip);
+    const next: LoginFailureState = current
+      ? { count: current.count + 1, resetAt: current.resetAt }
+      : { count: 1, resetAt: Date.now() + LOGIN_RATE_WINDOW_MS };
+    const ttl = Math.max(1, Math.ceil((next.resetAt - Date.now()) / 1000));
+    await env.RATE_LIMIT_KV.put(`login:fail:${ip}`, JSON.stringify(next), { expirationTtl: ttl });
+  } catch {
+    // fail-open: indisponibilidade do KV não bloqueia login
+  }
+}
+
+async function clearLoginFailures(env: Env, ip: string): Promise<void> {
+  try {
+    await env.RATE_LIMIT_KV.delete(`login:fail:${ip}`);
+  } catch {
+    // ignore
+  }
+}
+
 // ============================================================================
 // TIPOS DE AMBIENTE
 // ============================================================================
@@ -138,6 +183,18 @@ app.use('*', cors({
   maxAge: 86400,
   credentials: true
 }));
+
+// Headers de segurança (equivalente aos headers do helmet usados no legado)
+app.use('*', async (c, next) => {
+  await next();
+  const headers = c.res.headers;
+  headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('X-Frame-Options', 'DENY');
+  headers.set('X-XSS-Protection', '0');
+  headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+});
 
 // Injeta services no context
 app.use('*', async (c, next) => {
@@ -242,6 +299,16 @@ function normalizeUser(row: any) {
 }
 
 authPublic.post('/login', async (c) => {
+  const ip = getClientIp(c);
+  const failures = await readLoginFailures(c.env, ip);
+  if (failures && failures.count >= LOGIN_RATE_MAX_ATTEMPTS) {
+    const retryAfter = Math.max(1, Math.ceil((failures.resetAt - Date.now()) / 1000));
+    return c.json(
+      { error: 'Muitas tentativas de login. Tente novamente mais tarde.', retryAfter },
+      429
+    );
+  }
+
   const body = await c.req.json().catch(() => ({}));
   const email = String(body.email ?? '').trim().toLowerCase();
   const password = String(body.password ?? '');
@@ -256,11 +323,14 @@ authPublic.post('/login', async (c) => {
 
   const ok = row ? await verifyPassword(password, row.password_hash) : false;
   if (!row || !ok) {
+    await recordLoginFailure(c.env, ip);
     return c.json({ error: 'Credenciais inválidas' }, 401);
   }
   if (!row.is_active) {
     return c.json({ error: 'Usuário inativo' }, 403);
   }
+
+  await clearLoginFailures(c.env, ip);
 
   const user: AuthUser = normalizeUser(row) as AuthUser;
   const tokens = await generateTokens(user, c.env);
@@ -286,10 +356,60 @@ app.route('/api/auth', authPublic);
 const api = new Hono<{ Bindings: Env; Variables: AppContext }>();
 api.use('*', authMiddleware);
 
+// Auditoria de mutações autenticadas (fire-and-forget em audit_logs)
+const AUDIT_MUTATION_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+api.use('*', async (c, next) => {
+  const startedAt = Date.now();
+  await next();
+
+  const user = c.get('user');
+  const method = c.req.method;
+  if (!user || !AUDIT_MUTATION_METHODS.has(method)) return;
+
+  const path = c.req.path;
+  const durationMs = Date.now() - startedAt;
+  const segments = path.replace(/^\/api\/?/, '').split('/').filter(Boolean);
+  const resourceType = segments[0] ?? null;
+  const resourceId = segments[1] ?? null;
+  const ip = getClientIp(c) === 'unknown' ? null : getClientIp(c);
+  const userAgent = c.req.header('user-agent') || null;
+  const details = JSON.stringify({ path, method, status: c.res.status, durationMs });
+
+  const logPromise = c.env.DB.prepare(`
+    INSERT INTO audit_logs (id, user_id, user_role, action, resource_type, resource_id, details, ip_address, user_agent, timestamp, severity)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'INFO')
+  `).bind(
+    crypto.randomUUID(),
+    user.id,
+    user.role,
+    `${method} ${path}`.slice(0, 120),
+    resourceType,
+    resourceId,
+    details,
+    ip,
+    userAgent,
+    new Date().toISOString()
+  ).run().catch((error: unknown) => {
+    console.error('Falha ao persistir audit_log:', error instanceof Error ? error.message : error);
+  });
+
+  try {
+    c.executionCtx.waitUntil(logPromise);
+  } catch {
+    await logPromise;
+  }
+});
+
 // ---- Auth / User ----
 api.get('/auth/me', (c) => {
   const user = c.get('user');
   return c.json({ user: normalizeUser(user) });
+});
+
+api.post('/auth/logout', async (c) => {
+  const user = c.get('user');
+  await invalidateUserTokens(user.id, c.env.DB);
+  return c.json({ success: true });
 });
 
 api.post('/auth/change-password', async (c) => {
@@ -365,8 +485,25 @@ api.post('/users', async (c) => {
 api.patch('/users/:id', async (c) => {
   const current = c.get('user');
   const targetId = c.req.param('id');
-  if (current.id !== targetId) requirePermission(c, 'users:update');
+  const isSelf = current.id === targetId;
+  if (!isSelf) requirePermission(c, 'users:update');
+
   const data = await c.req.json();
+
+  // Auto-edição só pode alterar dados básicos (nome/e-mail). Campos sensíveis
+  // (role, is_active, must_change_password, password) exigem users:update.
+  const touchesSensitiveFields =
+    data.role !== undefined ||
+    data.is_active !== undefined ||
+    data.must_change_password !== undefined ||
+    Boolean(data.password);
+  if (isSelf && touchesSensitiveFields) {
+    requirePermission(c, 'users:update');
+  }
+
+  if (data.role !== undefined && !['ADMIN', 'MANAGER', 'CASHIER'].includes(String(data.role))) {
+    return c.json({ error: 'Role inválido' }, 400);
+  }
 
   const fields: string[] = [];
   const values: (string | number)[] = [];
@@ -1841,6 +1978,61 @@ api.patch('/settings/:key', async (c) => {
   await c.env.DB.prepare('UPDATE settings SET value = ?, updated_at = ?, updated_by = ? WHERE key = ?')
     .bind(JSON.stringify(value), new Date().toISOString(), c.get('user').id, c.req.param('key')).run();
   return c.json({ success: true });
+});
+
+// ---- Auditoria / Segurança ----
+api.get('/audit', async (c) => {
+  requirePermission(c, 'audit:read');
+  const { limit = '50', offset = '0', action, user_id } = c.req.query();
+  const safeLimit = Math.min(Math.max(parseInt(limit) || 50, 1), 200);
+  const safeOffset = Math.max(parseInt(offset) || 0, 0);
+
+  let where = 'WHERE 1=1';
+  const params: (string | number)[] = [];
+  if (action) {
+    where += ' AND action LIKE ?';
+    params.push(`%${action}%`);
+  }
+  if (user_id) {
+    where += ' AND user_id = ?';
+    params.push(user_id);
+  }
+
+  const rows = await c.env.DB.prepare(
+    `SELECT id, user_id, user_role, action, resource_type, resource_id, details, ip_address, user_agent, timestamp, severity
+     FROM audit_logs ${where} ORDER BY timestamp DESC LIMIT ? OFFSET ?`
+  ).bind(...params, safeLimit, safeOffset).all();
+  const countRow: any = await c.env.DB.prepare(
+    `SELECT COUNT(*) as total FROM audit_logs ${where}`
+  ).bind(...params).first();
+
+  return c.json({ results: rows.results, total: Number(countRow?.total ?? 0) });
+});
+
+api.get('/security-status', async (c) => {
+  requireRole(c, 'ADMIN');
+  return c.json({
+    timestamp: new Date().toISOString(),
+    environment: c.env.APP_ENV,
+    security: {
+      cipher_suite: 'TLS 1.3 (Cloudflare)',
+      hsts: true,
+      cors_enabled: true,
+      security_headers: true,
+      rate_limiting_auth: true,
+      audit_logging: true,
+      must_change_password_enforced: true,
+      jwt_access_ttl_seconds: 900,
+      jwt_refresh_ttl_seconds: 604800,
+    },
+    server: {
+      runtime: 'cloudflare-workers',
+      database: 'd1',
+      log_level: c.env.LOG_LEVEL,
+      login_rate_limit_max_attempts: LOGIN_RATE_MAX_ATTEMPTS,
+      login_rate_limit_window_minutes: Math.round(LOGIN_RATE_WINDOW_MS / 60000),
+    },
+  });
 });
 
 // ---- Fiscal (NFC-e via ACBr Monitor + LC 214/2025 + LC 235/2026) ----

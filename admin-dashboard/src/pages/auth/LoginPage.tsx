@@ -33,7 +33,11 @@ export function LoginPage() {
     try {
       const loggedUser = await login(email, password);
       toast({ title: 'Bem-vindo!', message: 'Login realizado com sucesso', type: 'success' });
-      navigate(loggedUser.role === 'CASHIER' ? '/pos' : '/dashboard', { replace: true });
+      if (loggedUser.must_change_password) {
+        navigate('/change-password', { replace: true });
+      } else {
+        navigate(loggedUser.role === 'CASHIER' ? '/pos' : '/dashboard', { replace: true });
+      }
     } catch (error: any) {
       const message =
         error.response?.data?.error ||

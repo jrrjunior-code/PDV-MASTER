@@ -137,47 +137,56 @@ export const authMiddleware = createMiddleware<{ Bindings: Env; Variables: AuthC
 
     const token = authHeader.slice(7);
 
+    // 1. Valida JWT (assinatura + exp + issuer + audience).
+    // O try/catch cobre apenas a verificação para não mascarar erros de rotas
+    // posteriores como "Token inválido".
+    let payload: JWTPayload;
     try {
-      // 1. Valida JWT (assinatura + exp + issuer + audience)
-      const payload = await verify(token, c.env.JWT_SECRET, {
+      payload = await verify(token, c.env.JWT_SECRET, {
         alg: 'HS256',
         iss: c.env.JWT_ISSUER,
         aud: c.env.JWT_AUDIENCE
       }) as JWTPayload;
-
-      // 2. Busca usuÃ¡rio no D1
-      const user = await c.env.DB.prepare(`
-        SELECT id, name, email, role, is_active, must_change_password, token_version
-        FROM users WHERE id = ?
-      `).bind(payload.sub).first<AuthUser>();
-
-      if (!user) {
-        return c.json({ error: 'UsuÃ¡rio nÃ£o encontrado' }, 401);
-      }
-
-      if (!user.is_active) {
-        return c.json({ error: 'UsuÃ¡rio inativo' }, 403);
-      }
-
-      // 3. Verifica token_version (invalidaÃ§Ã£o por logout/senha alterada)
-      if (user.token_version !== payload.token_version) {
-        return c.json({ error: 'Token invalidado â€” faÃ§a login novamente' }, 401);
-      }
-
-      // 4. Anexa ao context
-      c.set('user', user);
-      c.set('permissions', ROLE_PERMISSIONS[user.role] ?? []);
-
-      await next();
     } catch (err) {
-      if (err instanceof HTTPException) {
-        throw err;
-      }
       if (err instanceof Error && err.message.includes('expired')) {
         return c.json({ error: 'Token expirado' }, 401);
       }
-      return c.json({ error: 'Token invÃ¡lido' }, 401);
+      return c.json({ error: 'Token inválido' }, 401);
     }
+
+    // 2. Busca usuário no D1
+    const user = await c.env.DB.prepare(`
+      SELECT id, name, email, role, is_active, must_change_password, token_version
+      FROM users WHERE id = ?
+    `).bind(payload.sub).first<AuthUser>();
+
+    if (!user) {
+      return c.json({ error: 'Usuário não encontrado' }, 401);
+    }
+
+    if (!user.is_active) {
+      return c.json({ error: 'Usuário inativo' }, 403);
+    }
+
+    // 3. Verifica token_version (invalidação por logout/senha alterada)
+    if (user.token_version !== payload.token_version) {
+      return c.json({ error: 'Token invalidado — faça login novamente' }, 401);
+    }
+
+    // 4. Bloqueia troca de senha pendente (exceto ações de senha/sessão)
+    const isPasswordAction = /\/auth\/(change-password|logout|me)\/?$/.test(c.req.path);
+    if (user.must_change_password && !isPasswordAction) {
+      return c.json(
+        { error: 'Troque a senha inicial antes de continuar.', code: 'PASSWORD_CHANGE_REQUIRED' },
+        403
+      );
+    }
+
+    // 5. Anexa ao context
+    c.set('user', user);
+    c.set('permissions', ROLE_PERMISSIONS[user.role] ?? []);
+
+    await next();
   }
 );
 

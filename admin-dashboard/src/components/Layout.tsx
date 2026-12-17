@@ -15,6 +15,7 @@ import {
   Settings,
   UserCog,
   LogOut,
+  KeyRound,
   Menu,
   ChevronDown,
   Bell,
@@ -51,8 +52,8 @@ export function Layout() {
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    await logout();
     navigate('/login');
     toast({ title: 'Desconectado', message: 'Você foi desconectado com sucesso', type: 'success' });
   };
@@ -163,6 +164,16 @@ export function Layout() {
                       <p className="text-sm font-medium text-gray-900">{user?.name}</p>
                       <p className="text-xs text-gray-500">{user?.email}</p>
                     </div>
+                    <button
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        navigate('/change-password');
+                      }}
+                      className="w-full flex items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50"
+                    >
+                      <KeyRound className="w-4 h-4" />
+                      Alterar senha
+                    </button>
                     <button
                       onClick={handleLogout}
                       className="w-full flex items-center gap-2 px-4 py-2 text-sm text-danger-600 hover:bg-gray-50"
