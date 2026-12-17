@@ -2533,6 +2533,286 @@ api.post('/fiscal/imprimir/:saleId', async (c) => {
 });
 
 // Monta todas as rotas autenticadas sob /api
+// ============================================================================
+// LEGACY COMPATIBILITY ROUTES (frontend legacy / Android WebView)
+// ============================================================================
+
+// Legacy auth endpoints (no /api prefix, match legacy frontend)
+const legacyAuth = new Hono<{ Bindings: Env }>();
+
+legacyAuth.post('/auth/login', async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const email = String(body.email ?? '').trim().toLowerCase();
+  const password = String(body.password ?? '');
+  if (!email || !password) return c.json({ error: 'E-mail e senha são obrigatórios' }, 400);
+  const row: any = await c.env.DB.prepare(
+    'SELECT id, name, email, password_hash, role, is_active, must_change_password, token_version FROM users WHERE lower(email) = ?'
+  ).bind(email).first();
+  const ok = row ? await verifyPassword(password, row.password_hash) : false;
+  if (!row || !ok) return c.json({ error: 'Credenciais inválidas' }, 401);
+  if (!row.is_active) return c.json({ error: 'Usuário inativo' }, 403);
+  const user = { id: row.id, name: row.name, email: row.email, role: row.role, is_active: Boolean(row.is_active), must_change_password: Boolean(row.must_change_password), token_version: Number(row.token_version ?? 0) };
+  const tokens = await generateTokens(user, c.env);
+  return c.json({ ...tokens, user, token: tokens.access_token }); // legacy expects 'token'
+});
+
+legacyAuth.post('/auth/logout', async (c) => {
+  const authHeader = c.req.header('Authorization');
+  if (authHeader?.startsWith('Bearer ')) {
+    const token = authHeader.slice(7);
+    try {
+      const payload = await verify(token, c.env.JWT_SECRET, { alg: 'HS256', iss: c.env.JWT_ISSUER, aud: c.env.JWT_AUDIENCE }) as JWTPayload;
+      await invalidateUserTokens(payload.sub, c.env.DB);
+    } catch {}
+  }
+  return c.json({ success: true });
+});
+
+legacyAuth.get('/auth/profile', authMiddleware, (c) => {
+  const user = c.get('user');
+  return c.json({ user: normalizeUser(user) });
+});
+
+legacyAuth.post('/auth/change-password', authMiddleware, async (c) => {
+  const user = c.get('user');
+  const { current_password, new_password } = await c.req.json();
+  if (!new_password || String(new_password).length < 6) return c.json({ error: 'Nova senha deve ter pelo menos 6 caracteres' }, 400);
+  const row: any = await c.env.DB.prepare('SELECT password_hash FROM users WHERE id = ?').bind(user.id).first();
+  const ok = row ? await verifyPassword(String(current_password ?? ''), row.password_hash) : false;
+  if (!ok) return c.json({ error: 'Senha atual incorreta' }, 400);
+  const newHash = await hashPassword(String(new_password));
+  await c.env.DB.prepare(`UPDATE users SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = ?`).bind(newHash, new Date().toISOString(), user.id).run();
+  await invalidateUserTokens(user.id, c.env.DB);
+  return c.json({ success: true });
+});
+
+legacyAuth.get('/auth/validate', authMiddleware, (c) => {
+  return c.json({ valid: true });
+});
+
+app.route('/', legacyAuth);
+
+// Legacy register endpoints (alias to /cash-register)
+const legacyRegister = new Hono<{ Bindings: Env; Variables: AppContext }>();
+legacyRegister.use('*', authMiddleware);
+
+legacyRegister.get('/register/current', async (c) => {
+  const register = await c.get('cashRegister').getOpenRegisterByOperator(c.get('user').id);
+  if (!register) return c.json({ register: null });
+  return c.json({ register });
+});
+
+legacyRegister.post('/register/open', async (c) => {
+  const { opening_balance, description } = await c.req.json();
+  const result = await c.get('cashRegister').openRegister(c.get('user').id, opening_balance, description);
+  return c.json(result);
+});
+
+legacyRegister.post('/register/close', async (c) => {
+  const { user_counted, description } = await c.req.json();
+  const register = await c.get('cashRegister').getOpenRegisterByOperator(c.get('user').id);
+  if (!register) throw new HTTPException(400, { message: 'Nenhum caixa aberto' });
+  const result = await c.get('cashRegister').closeRegister(register.id, c.get('user').id, user_counted, description);
+  return c.json(result);
+});
+
+legacyRegister.post('/register/transaction', async (c) => {
+  const { type, amount, description, reference_id } = await c.req.json();
+  const register = await c.get('cashRegister').getOpenRegisterByOperator(c.get('user').id);
+  if (!register) throw new HTTPException(400, { message: 'Nenhum caixa aberto' });
+  const result = await c.get('cashRegister').recordTransaction({
+    register_id: register.id, type, amount, description, reference_id, operator_id: c.get('user').id
+  });
+  return c.json(result);
+});
+
+legacyRegister.get('/register/:id/transactions', async (c) => {
+  const { limit = '50', offset = '0', type } = c.req.query();
+  const transactions = await c.get('cashRegister').getTransactions(c.req.param('id'), {
+    limit: parseInt(limit), offset: parseInt(offset), type: type as any
+  });
+  return c.json(transactions);
+});
+
+legacyRegister.get('/register/:id/summary', async (c) => {
+  const summary = await c.get('cashRegister').getTransactionSummary(c.req.param('id'));
+  return c.json(summary);
+});
+
+app.route('/', legacyRegister);
+
+// Legacy finance alias
+const legacyFinance = new Hono<{ Bindings: Env; Variables: AppContext }>();
+legacyFinance.use('*', authMiddleware);
+
+legacyFinance.get('/finance', async (c) => {
+  requirePermission(c, 'financial:read');
+  const { limit = '50', offset = '0', type, status, date_from, date_to } = c.req.query();
+  let where = 'WHERE 1=1';
+  const params: (string | number)[] = [];
+  if (type) { where += ' AND type = ?'; params.push(type); }
+  if (status) { where += ' AND status = ?'; params.push(status); }
+  if (date_from) { where += ' AND date >= ?'; params.push(date_from); }
+  if (date_to) { where += ' AND date <= ?'; params.push(date_to); }
+  const safeLimit = Math.min(Math.max(parseInt(limit) || 50, 1), 200);
+  const safeOffset = Math.max(parseInt(offset) || 0, 0);
+  const rows = await c.env.DB.prepare(`SELECT * FROM financial_records ${where} ORDER BY date DESC LIMIT ? OFFSET ?`).bind(...params, safeLimit, safeOffset).all();
+  const countRow: any = await c.env.DB.prepare(`SELECT COUNT(*) as total FROM financial_records ${where}`).bind(...params).first();
+  return c.json({ results: rows.results, total: Number(countRow?.total ?? 0) });
+});
+
+legacyFinance.post('/finance', async (c) => {
+  requirePermission(c, 'financial:create');
+  const data = await c.req.json();
+  if (!data.description) return c.json({ error: 'Descrição é obrigatória' }, 400);
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  await c.env.DB.prepare(`INSERT INTO financial_records (id, type, description, amount, category, date, status, due_date, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(id, data.type ?? 'EXPENSE', data.description, Number(data.amount ?? 0), data.category ?? 'Outros', data.date ?? now, data.status ?? 'PENDING', data.due_date ?? null, data.notes ?? null, now, now).run();
+  return c.json({ id }, 201);
+});
+
+legacyFinance.put('/finance/:id', async (c) => {
+  requirePermission(c, 'financial:update');
+  const data = await c.req.json();
+  const allowed = ['type', 'description', 'amount', 'category', 'date', 'status', 'due_date', 'notes'];
+  const fields: string[] = [];
+  const values: (string | number | null)[] = [];
+  for (const key of allowed) { if (data[key] !== undefined) { fields.push(`${key} = ?`); values.push(data[key]); } }
+  if (fields.length === 0) return c.json({ success: true });
+  fields.push('updated_at = ?');
+  values.push(new Date().toISOString());
+  values.push(c.req.param('id'));
+  await c.env.DB.prepare(`UPDATE financial_records SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
+  return c.json({ success: true });
+});
+
+legacyFinance.delete('/finance/:id', async (c) => {
+  requirePermission(c, 'financial:delete');
+  await c.env.DB.prepare('DELETE FROM financial_records WHERE id = ?').bind(c.req.param('id')).run();
+  return c.json({ success: true });
+});
+
+legacyFinance.get('/finance/summary/dashboard', async (c) => {
+  requirePermission(c, 'financial:read');
+  const { date_from, date_to } = c.req.query();
+  let where = 'WHERE 1=1';
+  const params: (string | number)[] = [];
+  if (date_from) { where += ' AND date >= ?'; params.push(date_from); }
+  if (date_to) { where += ' AND date <= ?'; params.push(date_to); }
+  const [incomeRow, expenseRow, pendingRow, overdueRow] = await Promise.all([
+    c.env.DB.prepare(`SELECT COALESCE(SUM(amount), 0) as total FROM financial_records ${where} AND type = 'INCOME'`).bind(...params).first(),
+    c.env.DB.prepare(`SELECT COALESCE(SUM(amount), 0) as total FROM financial_records ${where} AND type = 'EXPENSE'`).bind(...params).first(),
+    c.env.DB.prepare(`SELECT COALESCE(SUM(amount), 0) as total FROM financial_records ${where} AND status = 'PENDING'`).bind(...params).first(),
+    c.env.DB.prepare(`SELECT COALESCE(SUM(amount), 0) as total FROM financial_records ${where} AND status = 'OVERDUE'`).bind(...params).first(),
+  ]);
+  return c.json({ income: Number(incomeRow?.total ?? 0), expense: Number(expenseRow?.total ?? 0), net: Number(incomeRow?.total ?? 0) - Number(expenseRow?.total ?? 0), pending: Number(pendingRow?.total ?? 0), overdue: Number(overdueRow?.total ?? 0) });
+});
+
+app.route('/', legacyFinance);
+
+// Legacy products (POST, PUT)
+const legacyProducts = new Hono<{ Bindings: Env; Variables: AppContext }>();
+legacyProducts.use('*', authMiddleware);
+
+legacyProducts.post('/products', async (c) => {
+  requirePermission(c, 'products:create');
+  const data = await c.req.json();
+  if (data.stock !== undefined) return c.json({ error: 'Não é permitido definir estoque diretamente. Use /products/:id/stock/sale|supply|adjustment' }, 400);
+  const validation = validateProductInput(data, false);
+  if (!validation.ok) return c.json({ error: validation.error }, 400);
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const insertData: Record<string, any> = { id, created_at: now, updated_at: now, created_by: c.get('user').id };
+  for (const key of PRODUCT_ALLOWED_FIELDS) { if (data[key] !== undefined) insertData[key] = data[key]; }
+  insertData.stock ??= 0; insertData.min_stock ??= 0; insertData.origin ??= '0'; insertData.unit ??= 'UN'; insertData.is_active = insertData.is_active ?? 1;
+  const cols = Object.keys(insertData);
+  await c.env.DB.prepare(`INSERT INTO products (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).bind(...cols.map((col) => insertData[col])).run();
+  return c.json({ id }, 201);
+});
+
+legacyProducts.put('/products/:id', async (c) => {
+  requirePermission(c, 'products:update');
+  const data = await c.req.json();
+  if (data.stock !== undefined) return c.json({ error: 'Não é permitido definir estoque diretamente. Use /products/:id/stock/sale|supply|adjustment' }, 400);
+  const validation = validateProductInput(data, true);
+  if (!validation.ok) return c.json({ error: validation.error }, 400);
+  const now = new Date().toISOString();
+  const fields: string[] = [];
+  const values: (string | number)[] = [];
+  for (const [key, val] of Object.entries(data)) {
+    if (PRODUCT_ALLOWED_FIELDS.has(key)) { fields.push(`${key} = ?`); values.push(val as string | number); }
+  }
+  if (fields.length === 0) return c.json({ success: true });
+  fields.push('updated_at = ?');
+  values.push(now);
+  values.push(c.req.param('id'));
+  await c.env.DB.prepare(`UPDATE products SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
+  return c.json({ success: true });
+});
+
+app.route('/', legacyProducts);
+
+// Legacy customers (POST, PUT)
+const legacyCustomers = new Hono<{ Bindings: Env; Variables: AppContext }>();
+legacyCustomers.use('*', authMiddleware);
+
+legacyCustomers.post('/customers', async (c) => {
+  requirePermission(c, 'customers:create');
+  const data = await c.req.json();
+  if (!data.name) return c.json({ error: 'Nome é obrigatório' }, 400);
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  await c.env.DB.prepare(`INSERT INTO customers (id, name, document, email, phone, address, credit_limit, current_debt, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)`).bind(id, data.name, data.document ?? null, data.email ?? null, data.phone ?? null, data.address ?? null, Number(data.credit_limit ?? 0), now, now).run();
+  return c.json({ id }, 201);
+});
+
+legacyCustomers.put('/customers/:id', async (c) => {
+  requirePermission(c, 'customers:update');
+  const data = await c.req.json();
+  const fields: string[] = [];
+  const values: (string | number | null)[] = [];
+  for (const key of ['name', 'document', 'email', 'phone', 'address', 'credit_limit']) {
+    if (data[key] !== undefined) { fields.push(`${key} = ?`); values.push(data[key]); }
+  }
+  if (data.is_active !== undefined) { fields.push('is_active = ?'); values.push(data.is_active ? 1 : 0); }
+  if (fields.length === 0) return c.json({ success: true });
+  fields.push('updated_at = ?');
+  values.push(new Date().toISOString());
+  values.push(c.req.param('id'));
+  await c.env.DB.prepare(`UPDATE customers SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
+  return c.json({ success: true });
+});
+
+// Accept active=true/false for products list
+const legacyProductsList = new Hono<{ Bindings: Env; Variables: AppContext }>();
+legacyProductsList.use('*', authMiddleware);
+legacyProductsList.get('/products', async (c) => {
+  requirePermission(c, 'products:read');
+  const { limit = '50', offset = '0', active = '1', search } = c.req.query();
+  let activeParam = active;
+  if (active === 'true') activeParam = '1';
+  else if (active === 'false') activeParam = '0';
+  let query = 'SELECT * FROM products WHERE is_active = ?';
+  const params: (string | number)[] = [parseInt(activeParam)];
+  if (search) { query += ' AND (name LIKE ? OR code LIKE ? OR description LIKE ?)'; const term = `%${search}%`; params.push(term, term, term); }
+  query += ' ORDER BY name LIMIT ? OFFSET ?';
+  let countQuery = 'SELECT COUNT(*) as total FROM products WHERE is_active = ?';
+  const countParams: (string | number)[] = [parseInt(activeParam)];
+  if (search) { countQuery += ' AND (name LIKE ? OR code LIKE ? OR description LIKE ?)'; const term = `%${search}%`; countParams.push(term, term, term); }
+  params.push(parseInt(limit), parseInt(offset));
+  const results = await c.env.DB.prepare(query).bind(...params).all();
+  const countRow: any = await c.env.DB.prepare(countQuery).bind(...countParams).first();
+  return c.json({ results: results.results, total: Number(countRow?.total ?? 0) });
+});
+
+app.route('/', legacyProductsList);
+legacyCustomers.get('/customers', async (c) => { return c.json({ results: [], total: 0 }); }); // placeholder to register route
+app.route('/', legacyCustomers);
+
+// ============================================================================
+// MAIN API ROUTES
+// ============================================================================
+
 app.route('/api', api);
 
 // ============================================================================
