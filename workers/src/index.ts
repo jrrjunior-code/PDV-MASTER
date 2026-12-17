@@ -19,6 +19,8 @@ import { authMiddleware, requirePermission, requireRole, generateTokens, refresh
 import { InventoryService } from './services/inventory';
 import { CashRegisterService } from './services/cashRegister';
 import { hashPassword, verifyPassword } from './services/auth';
+import { FiscalService } from './services/fiscalService';
+import { createAcbrService } from './services/acbrService';
 
 // ============================================================================
 // TIPOS DE AMBIENTE
@@ -65,6 +67,8 @@ interface Env {
   LOG_LEVEL: string;
   NFC_E_CSC_TOKEN: string;
   NFC_E_CSC_ID: string;
+  ACBR_HOST?: string;
+  ACBR_PORT?: string;
   R2_PUBLIC_URL: string;
   SUPABASE_URL?: string;
   SUPABASE_SERVICE_KEY?: string;
@@ -744,6 +748,50 @@ api.patch('/settings/:key', async (c) => {
   return c.json({ success: true });
 });
 
+// ---- Fiscal (NFC-e via ACBr Monitor + LC 214/2025 + LC 235/2026) ----
+api.get('/fiscal/status', async (c) => {
+  const status = await new FiscalService(c.env).checkStatus();
+  return c.json(status);
+});
+
+api.post('/fiscal/emitir-nfce/:saleId', async (c) => {
+  const saleId = c.req.param('saleId');
+  const user = c.get('user');
+  const sale: any = await c.env.DB.prepare('SELECT operator_id FROM sales WHERE id = ?')
+    .bind(saleId).first();
+  if (!sale || (user.role !== 'ADMIN' && sale.operator_id !== user.id)) {
+    return c.json({ success: false, message: 'Venda não encontrada' }, 404);
+  }
+
+  try {
+    const result = await new FiscalService(c.env).emitSaleNFCe(saleId);
+    const status = (result.httpStatus ?? (result.success ? 200 : 500)) as 200 | 404 | 409 | 500;
+    if (result.success) {
+      return c.json({ success: true, accessKey: result.data?.chaveAcesso, message: result.message }, status);
+    }
+    return c.json({ success: false, message: result.message }, status);
+  } catch (error: any) {
+    console.error('Erro ao emitir NFC-e:', error);
+    return c.json({ success: false, message: error?.message ?? String(error) }, 500);
+  }
+});
+
+api.post('/fiscal/imprimir/:saleId', async (c) => {
+  const user = c.get('user');
+  const sale: any = await c.env.DB.prepare(
+    "SELECT fiscal_xml_path, operator_id FROM sales WHERE id = ? AND fiscal_status = 'AUTHORIZED'"
+  ).bind(c.req.param('saleId')).first();
+  if (!sale || (user.role !== 'ADMIN' && sale.operator_id !== user.id) || !sale.fiscal_xml_path) {
+    return c.json({ error: 'XML da nota autorizada não encontrado para impressão.' }, 404);
+  }
+
+  try {
+    return c.json(await createAcbrService(c.env).imprimirDANFE(sale.fiscal_xml_path));
+  } catch (error: any) {
+    return c.json({ success: false, message: error?.message ?? String(error) }, 500);
+  }
+});
+
 // Monta todas as rotas autenticadas sob /api
 app.route('/api', api);
 
@@ -752,13 +800,45 @@ app.route('/api', api);
 // ============================================================================
 
 // Fiscal Queue Consumer
+// Mensagem: { sale_id, action: 'emit' | 'cancel', chave?, justificativa? }
 export async function fiscalQueueConsumer(batch: MessageBatch<unknown>, env: Env): Promise<void> {
   for (const message of batch.messages) {
     try {
-      const { sale_id, action } = message.body as { sale_id: string; action: 'emit' | 'cancel' };
-      // TODO: Implementar emissão NFC-e via SEFAZ
-      console.log(`[FISCAL] ${action} sale ${sale_id}`);
-      message.ack();
+      const { sale_id, action = 'emit', chave, justificativa } = (message.body ?? {}) as {
+        sale_id?: string;
+        action?: 'emit' | 'cancel';
+        chave?: string;
+        justificativa?: string;
+      };
+
+      if (!sale_id) {
+        console.warn('[FISCAL] Mensagem sem sale_id:', message.body);
+        message.ack();
+        continue;
+      }
+
+      const service = new FiscalService(env);
+
+      if (action === 'cancel') {
+        const record: any = chave ? null : await service.getNFCeBySale(sale_id);
+        const chaveAcesso = chave ?? record?.chave_acesso;
+        if (!chaveAcesso) {
+          console.warn(`[FISCAL] Cancelamento sem chave para a venda ${sale_id}`);
+          message.ack();
+          continue;
+        }
+        const result = await service.cancelNFCe(chaveAcesso, justificativa ?? 'Cancelamento solicitado');
+        console.log(`[FISCAL] cancel sale ${sale_id}: success=${result.success}`);
+        if (result.success) message.ack();
+        else message.retry();
+        continue;
+      }
+
+      const result = await service.emitSaleNFCe(sale_id);
+      console.log(`[FISCAL] emit sale ${sale_id}: success=${result.success} message=${result.message}`);
+      // 409 = venda já autorizada/em processamento/cancelada: não faz sentido reprocessar.
+      if (result.success || result.httpStatus === 409) message.ack();
+      else message.retry();
     } catch (err) {
       console.error('[FISCAL] Error:', err);
       message.retry();
@@ -843,5 +923,39 @@ export { CashRegisterDurableObject } from './durable-objects/CashRegisterDurable
 // EXPORTS
 // ============================================================================
 
-export default app;
+export default {
+  fetch: app.fetch,
+  async queue(batch: MessageBatch<unknown>, env: Env): Promise<void> {
+    switch (batch.queue) {
+      case 'pdv-fiscal':
+        await fiscalQueueConsumer(batch, env);
+        break;
+      case 'pdv-sync':
+        await syncQueueConsumer(batch, env);
+        break;
+      case 'pdv-reports':
+        await reportQueueConsumer(batch, env);
+        break;
+      default:
+        console.warn(`[QUEUE] Fila desconhecida: ${batch.queue}`);
+        for (const message of batch.messages) message.ack();
+    }
+  },
+  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    switch (controller.cron) {
+      case '0 2 * * *':
+        await dailyClose(env);
+        break;
+      case '0 */6 * * *':
+        await syncOffline(env);
+        break;
+      case '0 3 * * 7':
+        await weeklyBackup(env);
+        break;
+      default:
+        console.warn(`[CRON] Expressão não mapeada: ${controller.cron}`);
+    }
+  },
+} satisfies ExportedHandler<Env>;
+
 export type { Env, AppContext };

@@ -174,6 +174,29 @@ CREATE TABLE sales (
     FOREIGN KEY (register_id) REFERENCES cash_registers(id) ON DELETE SET NULL
 );
 
+-- Fiscal records (NFC-e emitted via ACBr Monitor)
+CREATE TABLE nfe_records (
+    id TEXT PRIMARY KEY,
+    sale_id TEXT NOT NULL,
+    chave_acesso TEXT,
+    numero INTEGER NOT NULL DEFAULT 0,
+    serie INTEGER NOT NULL DEFAULT 0,
+    protocolo TEXT,
+    dh_recbto TEXT,
+    xml_path TEXT,
+    qr_code TEXT,
+    status TEXT NOT NULL DEFAULT 'AUTHORIZED' CHECK (status IN ('AUTHORIZED', 'CANCELLED', 'REJECTED', 'OFFLINE')),
+    transition_year INTEGER,
+    transition_phase TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+
+    FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE CASCADE
+);
+
+CREATE INDEX idx_nfe_records_sale_id ON nfe_records(sale_id);
+CREATE INDEX idx_nfe_records_chave ON nfe_records(chave_acesso);
+CREATE INDEX idx_nfe_records_status ON nfe_records(status);
+
 -- Sale items (products in sale)
 CREATE TABLE sale_items (
     id TEXT PRIMARY KEY,

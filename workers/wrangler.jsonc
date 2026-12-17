@@ -67,6 +67,14 @@
       { "binding": "FISCAL_QUEUE", "queue": "pdv-fiscal" },
       { "binding": "SYNC_QUEUE", "queue": "pdv-sync" },
       { "binding": "REPORT_QUEUE", "queue": "pdv-reports" }
+    ],
+    "consumers": [
+      {
+        "queue": "pdv-fiscal",
+        "max_batch_size": 10,
+        "max_batch_timeout": 5,
+        "max_retries": 3
+      }
     ]
   },
 

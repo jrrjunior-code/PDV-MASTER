@@ -43,10 +43,11 @@ const createMockEnv = () => ({
             return null;
           }
           return null;
-        }))
+        })
       }))
     }))
-  }) as any;
+  }
+}) as any;
 
 const createMockContext = (user: any = null, permissions: Permission[] = []) => ({
   get: vi.fn((key: string) => key === 'user' ? user : key === 'permissions' ? permissions : undefined),
