@@ -269,6 +269,8 @@ export const apiHelpers = {
     api.post(`/products/${id}/stock/supply`, data),
   stockAdjustment: (id: string, data: { new_stock: number; description: string }) =>
     api.post(`/products/${id}/stock/adjustment`, data),
+  exportProducts: (params?: { active?: string; search?: string }) =>
+    api.get('/products/export', { params, responseType: 'blob' }),
 
   listSales: (params?: { limit?: number; offset?: number; date_from?: string; date_to?: string; operator_id?: string; customer_id?: string; payment_method?: string; status?: string }) =>
     api.get<{ results: Sale[]; total: number }>('/sales', { params }),
@@ -313,8 +315,24 @@ export const apiHelpers = {
   getSummary: (registerId: string) => api.get<any>(`/cash-register/${registerId}/summary`),
   validateRegister: (registerId: string) => api.get(`/cash-register/${registerId}/validate`),
 
+  // Admin cash register endpoints
+  listClosedRegisters: (params?: { limit?: number; offset?: number }) =>
+    api.get<{ results: CashRegister[]; total: number }>('/cash-register/closed', { params }),
+  listOpenRegisters: (params?: { limit?: number; offset?: number }) =>
+    api.get<{ results: CashRegister[]; total: number }>('/cash-register/open', { params }),
+  listAllTransactions: (params?: { limit?: number; offset?: number; type?: string; register_id?: string }) =>
+    api.get<{ results: Transaction[]; total: number }>('/cash-register/transactions', { params }),
+  forceCloseRegister: (registerId: string, data: { user_counted?: number; description?: string }) =>
+    api.post(`/cash-register/${registerId}/force-close`, data),
+
   listFinancial: (params?: { limit?: number; offset?: number; type?: string; status?: string; date_from?: string; date_to?: string }) =>
     api.get<{ results: FinancialRecord[]; total: number }>('/financial', { params }),
+  getFinancialSummary: (params?: { date_from?: string; date_to?: string }) =>
+    api.get<{ income: number; expense: number; net: number; pending: number; overdue: number }>('/financial/summary/dashboard', { params }),
+  deleteFinancial: (id: string) => api.delete(`/financial/${id}`),
+
+  getPixQrCode: (params?: { amount?: number; tx_id?: string }) =>
+    api.get<{ qrCode: string; amount?: number; txId?: string; merchantName: string; merchantCity: string }>('/pix/qrcode', { params }),
 
   salesSummary: (params?: { date_from?: string; date_to?: string }) => api.get<any>('/reports/sales-summary', { params }),
   inventoryValue: () => api.get<any>('/reports/inventory-value'),
@@ -330,7 +348,12 @@ export const apiHelpers = {
     api.get<{ results: KardexEntry[]; total: number; limit: number; offset: number }>('/reports/kardex', { params }),
 
   getSettings: () => api.get<Record<string, unknown>>('/settings'),
+  getSetting: (key: string) => api.get<{ key: string; value: unknown }>(`/settings/${key}`),
   updateSetting: (key: string, value: unknown) => api.patch(`/settings/${key}`, { value }),
+  batchUpdateSettings: (settings: Record<string, unknown>) => api.post('/settings/batch', { settings }),
+
+  listAuditLogs: (params?: { limit?: number; offset?: number; action?: string; user_id?: string }) =>
+    api.get<{ results: any[]; total: number }>('/audit', { params }),
 
   listUsers: () => api.get<{ results: User[]; total: number }>('/users'),
   createUser: (data: { name: string; email: string; password: string; role: User['role'] }) => api.post<User>('/users', data),

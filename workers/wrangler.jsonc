@@ -46,16 +46,6 @@
 
   "kv_namespaces": [
     {
-      "binding": "CACHE_KV",
-      "id": "3aa3055bee214560b0bf6a9d56c0a22f",
-      "preview_id": "3aa3055bee214560b0bf6a9d56c0a22f"
-    },
-    {
-      "binding": "SESSION_KV",
-      "id": "8bed0a999155401f8ca01a02b3d9860a",
-      "preview_id": "8bed0a999155401f8ca01a02b3d9860a"
-    },
-    {
       "binding": "RATE_LIMIT_KV",
       "id": "7c13daf159c54b4684ede448b4cbbde3",
       "preview_id": "7c13daf159c54b4684ede448b4cbbde3"
@@ -64,9 +54,7 @@
 
   "queues": {
     "producers": [
-      { "binding": "FISCAL_QUEUE", "queue": "pdv-fiscal" },
-      { "binding": "SYNC_QUEUE", "queue": "pdv-sync" },
-      { "binding": "REPORT_QUEUE", "queue": "pdv-reports" }
+      { "binding": "FISCAL_QUEUE", "queue": "pdv-fiscal" }
     ],
     "consumers": [
       {
@@ -78,20 +66,8 @@
     ]
   },
 
-  "durable_objects": {
-    "bindings": [
-      { "name": "CASH_REGISTER_DO", "class_name": "CashRegisterDurableObject" }
-    ]
-  },
-
-  "ai": { "binding": "AI" },
-
   "triggers": {
-    "crons": [
-      "0 2 * * *",
-      "0 */6 * * *",
-      "0 3 * * 7"
-    ]
+    "crons": []
   },
 
   "placement": { "mode": "smart" },

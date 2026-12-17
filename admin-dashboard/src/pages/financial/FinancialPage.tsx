@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, apiHelpers } from '../../lib/api';
-import { Plus, Edit, Filter, X, TrendingUp, TrendingDown, DollarSign, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Plus, Edit, Filter, X, TrendingUp, TrendingDown, DollarSign, ChevronLeft, ChevronRight, Trash2 } from 'lucide-react';
 import { format } from 'date-fns';
 import { useToast } from '../../components/Toast';
 
@@ -36,6 +36,16 @@ export function FinancialPage() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
 
+  // Financial summary (dashboard cards)
+  const { data: summaryData, isLoading: summaryLoading } = useQuery({
+    queryKey: ['financial-summary', filters.date_from, filters.date_to],
+    queryFn: () => apiHelpers.getFinancialSummary({
+      date_from: filters.date_from || undefined,
+      date_to: filters.date_to || undefined,
+    }),
+  });
+
+  // Financial list
   const { data, isLoading } = useQuery({
     queryKey: ['financial', filters, page, pageSize],
     queryFn: () =>
@@ -53,6 +63,7 @@ export function FinancialPage() {
     mutationFn: (payload: any) => api.post('/financial', payload),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['financial'] });
+      queryClient.invalidateQueries({ queryKey: ['financial-summary'] });
       closeModal();
       toast({ title: 'Sucesso', message: 'Lançamento criado', type: 'success' });
     },
@@ -63,10 +74,21 @@ export function FinancialPage() {
     mutationFn: ({ id, payload }: { id: string; payload: any }) => api.patch(`/financial/${id}`, payload),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['financial'] });
+      queryClient.invalidateQueries({ queryKey: ['financial-summary'] });
       closeModal();
       toast({ title: 'Sucesso', message: 'Lançamento atualizado', type: 'success' });
     },
     onError: (e: any) => toast({ title: 'Erro', message: e.response?.data?.error || 'Falha ao atualizar', type: 'error' }),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => apiHelpers.deleteFinancial(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['financial'] });
+      queryClient.invalidateQueries({ queryKey: ['financial-summary'] });
+      toast({ title: 'Sucesso', message: 'Lançamento excluído', type: 'success' });
+    },
+    onError: (e: any) => toast({ title: 'Erro', message: e.response?.data?.error || 'Falha ao excluir', type: 'error' }),
   });
 
   const closeModal = () => {
@@ -125,16 +147,22 @@ export function FinancialPage() {
     }
   };
 
+  const handleDelete = (id: string) => {
+    if (confirm('Tem certeza que deseja excluir este lançamento?')) {
+      deleteMutation.mutate(id);
+    }
+  };
+
   const results = data?.data?.results ?? [];
   const totalPages = Math.max(1, Math.ceil((data?.data?.total ?? results.length) / pageSize));
-  const totals = results.reduce(
-    (acc: { income: number; expense: number }, r: any) => {
-      if (r.type === 'INCOME') acc.income += Number(r.amount ?? 0);
-      else acc.expense += Number(r.amount ?? 0);
-      return acc;
-    },
-    { income: 0, expense: 0 }
-  );
+  const summary = summaryData?.data;
+
+  // Summary cards
+  const income = summary?.income ?? 0;
+  const expense = summary?.expense ?? 0;
+  const net = summary?.net ?? 0;
+  const pending = summary?.pending ?? 0;
+  const overdue = summary?.overdue ?? 0;
 
   return (
     <div className="space-y-6">
@@ -151,12 +179,13 @@ export function FinancialPage() {
         </button>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      {/* Summary cards from /financial/summary/dashboard */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <div className="card">
           <div className="card-body flex items-center justify-between">
             <div>
-              <p className="text-sm text-gray-500">Receitas (página)</p>
-              <p className="text-2xl font-bold text-success-600">{money(totals.income)}</p>
+              <p className="text-sm text-gray-500">Receitas Totais</p>
+              <p className="text-2xl font-bold text-success-600">{money(income)}</p>
             </div>
             <TrendingUp className="w-8 h-8 text-success-500" />
           </div>
@@ -164,8 +193,8 @@ export function FinancialPage() {
         <div className="card">
           <div className="card-body flex items-center justify-between">
             <div>
-              <p className="text-sm text-gray-500">Despesas (página)</p>
-              <p className="text-2xl font-bold text-danger-600">{money(totals.expense)}</p>
+              <p className="text-sm text-gray-500">Despesas Totais</p>
+              <p className="text-2xl font-bold text-danger-600">{money(expense)}</p>
             </div>
             <TrendingDown className="w-8 h-8 text-danger-500" />
           </div>
@@ -173,10 +202,30 @@ export function FinancialPage() {
         <div className="card">
           <div className="card-body flex items-center justify-between">
             <div>
-              <p className="text-sm text-gray-500">Saldo (página)</p>
-              <p className="text-2xl font-bold text-gray-900">{money(totals.income - totals.expense)}</p>
+              <p className="text-sm text-gray-500">Saldo Líquido</p>
+              <p className={`text-2xl font-bold ${net >= 0 ? 'text-success-600' : 'text-danger-600'}`}>
+                {money(net)}
+              </p>
             </div>
             <DollarSign className="w-8 h-8 text-primary-500" />
+          </div>
+        </div>
+        <div className="card">
+          <div className="card-body flex items-center justify-between">
+            <div>
+              <p className="text-sm text-gray-500">Pendentes</p>
+              <p className="text-2xl font-bold text-warning-600">{money(pending)}</p>
+            </div>
+            <TrendingUp className="w-8 h-8 text-warning-500" />
+          </div>
+        </div>
+        <div className="card">
+          <div className="card-body flex items-center justify-between">
+            <div>
+              <p className="text-sm text-gray-500">Vencidos</p>
+              <p className="text-2xl font-bold text-danger-600">{money(overdue)}</p>
+            </div>
+            <TrendingDown className="w-8 h-8 text-danger-500" />
           </div>
         </div>
       </div>
@@ -225,7 +274,7 @@ export function FinancialPage() {
           </div>
         </div>
         <div className="card-body p-0">
-          {isLoading ? (
+          {(isLoading || summaryLoading) ? (
             <div className="p-8 text-center">
               <div className="animate-spin rounded-full h-8 w-8 border-4 border-primary-500 border-t-transparent mx-auto" />
             </div>
@@ -250,7 +299,7 @@ export function FinancialPage() {
                       <th>Valor</th>
                       <th>Status</th>
                       <th>Vencimento</th>
-                      <th className="w-20">Ações</th>
+                      <th className="w-24">Ações</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -278,13 +327,23 @@ export function FinancialPage() {
                         </td>
                         <td>{dateLabel(r.due_date)}</td>
                         <td>
-                          <button
-                            onClick={() => openEdit(r)}
-                            className="p-1.5 rounded hover:bg-gray-100 text-gray-600"
-                            title="Editar"
-                          >
-                            <Edit className="w-4 h-4" />
-                          </button>
+                          <div className="flex items-center gap-1">
+                            <button
+                              onClick={() => openEdit(r)}
+                              className="p-1.5 rounded hover:bg-gray-100 text-gray-600"
+                              title="Editar"
+                            >
+                              <Edit className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={() => handleDelete(r.id)}
+                              disabled={deleteMutation.isPending}
+                              className="p-1.5 rounded hover:bg-red-50 text-red-600"
+                              title="Excluir"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -293,7 +352,7 @@ export function FinancialPage() {
               </div>
               {totalPages > 1 && (
                 <div className="px-4 py-3 border-t border-gray-200 flex items-center justify-between">
-                  <p className="text-sm text-gray-500">Página {page} de {totalPages}</p>
+                  <p className="text-sm text-gray-500">Página {page} de {totalPages} — Total: {data?.data?.total ?? 0}</p>
                   <div className="flex gap-2">
                     <button onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page === 1} className="p-2 rounded hover:bg-gray-100 disabled:opacity-50">
                       <ChevronLeft className="w-4 h-4" />

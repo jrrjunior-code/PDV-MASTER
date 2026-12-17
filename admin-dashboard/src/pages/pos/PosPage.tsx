@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiHelpers, Customer, Product } from '../../lib/api';
 import {
   Store, Search, Plus, Minus, Trash2, ShoppingCart, Banknote, QrCode,
-  CreditCard, Layers, X, Printer, FileText, CheckCircle, Receipt, User,
+  CreditCard, Layers, X, Printer, FileText, CheckCircle, Receipt, User, Copy,
 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import { useAuth } from '../../contexts/AuthContext';
@@ -66,6 +66,8 @@ export function PosPage() {
   const [processing, setProcessing] = useState(false);
   const [lastSale, setLastSale] = useState<any>(null);
   const [emitting, setEmitting] = useState(false);
+  const [pixQrCode, setPixQrCode] = useState<string | null>(null);
+  const [pixLoading, setPixLoading] = useState(false);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedTerm(searchTerm.trim()), 250);
@@ -213,7 +215,22 @@ export function PosPage() {
     setSingleMethod('CASH');
     setCashReceived('');
     setSplitParts([{ method: 'CASH', amount: 0 }, { method: 'PIX', amount: 0 }]);
+    setPixQrCode(null);
     setShowPayment(true);
+  };
+
+  const fetchPixQrCode = async (amount: number) => {
+    setPixLoading(true);
+    try {
+      const response = await apiHelpers.getPixQrCode({ amount, tx_id: crypto.randomUUID() });
+      setPixQrCode(response.data?.qrCode || null);
+    } catch (error: any) {
+      console.error('Erro ao gerar QR Code PIX:', error);
+      setPixQrCode(null);
+      toast({ title: 'Erro', message: 'Não foi possível gerar QR Code PIX', type: 'error' });
+    } finally {
+      setPixLoading(false);
+    }
   };
 
   const singlePayments = (): PaymentPart[] => [{ method: singleMethod, amount: round2(total) }];
@@ -780,6 +797,63 @@ export function PosPage() {
                           {money(Math.max(0, (Number(cashReceived) || 0) - total))}
                         </p>
                       </div>
+                    </div>
+                  )}
+
+                  {singleMethod === 'PIX' && (
+                    <div className="space-y-3">
+                      <button
+                        type="button"
+                        onClick={() => fetchPixQrCode(total)}
+                        disabled={pixLoading}
+                        className="btn-secondary w-full justify-center"
+                      >
+                        {pixLoading ? (
+                          <span className="flex items-center gap-2">
+                            <QrCode className="w-4 h-4 animate-spin" />
+                            Gerando QR Code...
+                          </span>
+                        ) : pixQrCode ? (
+                          <span className="flex items-center gap-2">
+                            <CheckCircle className="w-4 h-4 text-success-600" />
+                            QR Code gerado — clique para atualizar
+                          </span>
+                        ) : (
+                          <span className="flex items-center gap-2">
+                            <QrCode className="w-4 h-4" />
+                            Gerar QR Code PIX
+                          </span>
+                        )}
+                      </button>
+
+                      {pixQrCode && (
+                        <div className="bg-white border border-gray-200 rounded-lg p-4 text-center">
+                          <div className="mb-2 text-sm font-medium text-gray-900">Escaneie para pagar</div>
+                          <div className="inline-block bg-white p-2">
+                            <img
+                              src={`https://api.qrserver.com/v1/create-qr-code/?size=256x256&data=${encodeURIComponent(pixQrCode)}`}
+                              alt="PIX QR Code"
+                              className="w-48 h-48"
+                            />
+                          </div>
+                          <div className="mt-3 space-y-2 text-xs text-gray-600 font-mono break-all">
+                            <p>{pixQrCode}</p>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard.writeText(pixQrCode);
+                                toast({ title: 'Copiado', message: 'PIX copiado para a área de transferência', type: 'success' });
+                              }}
+                              className="flex items-center gap-1 text-primary-600 hover:underline"
+                            >
+                              <Copy className="w-4 h-4" /> Copiar código PIX
+                            </button>
+                          </div>
+                          <div className="mt-3 p-2 bg-green-50 rounded text-green-800 text-xs">
+                            Valor: {money(total)}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

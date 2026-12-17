@@ -4,7 +4,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiHelpers } from '../../lib/api';
 import {
   Plus, Search, Edit, Trash2, X, Package, ChevronLeft, ChevronRight, Tag, BookOpen,
-  FileUp, FileText, Upload, ImageIcon,
+  FileUp, FileText, Upload, ImageIcon, Download,
 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import { useAuth } from '../../contexts/AuthContext';
@@ -191,6 +191,24 @@ export function ProductsPage() {
     if (confirm(`Desativar "${product.name}"?`)) deleteMutation.mutate(product.id);
   };
 
+  const handleExport = async () => {
+    try {
+      const response = await apiHelpers.exportProducts({ active: '1' });
+      const blob = response.data;
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'produtos.csv';
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+      toast({ title: 'Exportado', message: 'CSV de produtos baixado', type: 'success' });
+    } catch (error: any) {
+      toast({ title: 'Erro', message: error.response?.data?.error || 'Falha ao exportar', type: 'error' });
+    }
+  };
+
   const handleImageUpload = async (file: File | undefined | null) => {
     if (!file) return;
     if (!/^image\/(jpeg|png|webp)$/.test(file.type)) {
@@ -238,6 +256,9 @@ export function ProductsPage() {
               </button>
               <button onClick={() => setShowInvoice(true)} className="btn-secondary">
                 <FileText className="w-4 h-4" /> Entrada NF-e
+              </button>
+              <button onClick={handleExport} className="btn-secondary">
+                <Download className="w-4 h-4" /> Exportar CSV
               </button>
               <button onClick={handleOpenCreate} className="btn-primary">
                 <Plus className="w-4 h-4" /> Novo Produto

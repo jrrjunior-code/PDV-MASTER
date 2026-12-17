@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
-import { Search, Edit, Shield, UserPlus, X, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Search, Edit, Shield, UserPlus, X, ChevronLeft, ChevronRight, UserX, UserCheck } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 
 const roles = ['ADMIN', 'MANAGER', 'CASHIER'] as const;
@@ -54,6 +54,19 @@ export function UsersPage() {
     },
     onError: (e: any) => toast({ title: 'Erro', message: e.response?.data?.error || 'Falha ao atualizar', type: 'error' }),
   });
+
+  const toggleMutation = useMutation({
+    mutationFn: ({ id, is_active }: { id: string; is_active: boolean }) => api.patch(`/users/${id}`, { is_active }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['users'] });
+      toast({ title: 'Sucesso', message: 'Status do usuário alterado', type: 'success' });
+    },
+    onError: (e: any) => toast({ title: 'Erro', message: e.response?.data?.error || 'Falha ao alterar status', type: 'error' }),
+  });
+
+  const toggleUserStatus = (user: any) => {
+    toggleMutation.mutate({ id: user.id, is_active: !user.is_active });
+  };
 
   const openCreate = () => {
     setEditingUser(null);
@@ -192,13 +205,22 @@ export function UsersPage() {
                           </span>
                         </td>
                         <td>
-                          <button
-                            onClick={() => openEdit(user)}
-                            className="p-1.5 rounded hover:bg-gray-100 text-gray-600"
-                            title="Editar"
-                          >
-                            <Edit className="w-4 h-4" />
-                          </button>
+                          <div className="flex items-center gap-1">
+                            <button
+                              onClick={() => openEdit(user)}
+                              className="p-1.5 rounded hover:bg-gray-100 text-gray-600"
+                              title="Editar"
+                            >
+                              <Edit className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={() => toggleUserStatus(user)}
+                              className={`p-1.5 rounded hover:bg-gray-100 ${user.is_active ? 'text-red-600' : 'text-green-600'}`}
+                              title={user.is_active ? 'Desativar' : 'Ativar'}
+                            >
+                              {user.is_active ? <UserX className="w-4 h-4" /> : <UserCheck className="w-4 h-4" />}
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
