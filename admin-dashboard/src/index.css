@@ -136,3 +136,40 @@
 .animate-slide-in {
   animation: slide-in 0.3s ease-out;
 }
+
+/* Área de impressão de etiquetas (gerada via portal no body) */
+#printable-area {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: auto;
+    margin: 0mm;
+  }
+
+  body {
+    overflow: visible !important;
+    background: white !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  body > *:not(#printable-area) {
+    display: none !important;
+  }
+
+  #printable-area {
+    display: block !important;
+    visibility: visible !important;
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    background: white !important;
+  }
+
+  #printable-area * {
+    visibility: visible !important;
+  }
+}

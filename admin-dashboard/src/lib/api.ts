@@ -196,6 +196,24 @@ export interface InventoryValue {
   product_count: number;
 }
 
+export interface KardexEntry {
+  id: string;
+  product_id: string;
+  product_code: string;
+  product_name: string;
+  product_unit: string;
+  type: 'SALE' | 'ADJUSTMENT' | 'SUPPLY' | 'BLEED' | 'OPENING' | 'CLOSING';
+  quantity: number;
+  balance_after: number;
+  sale_id?: string;
+  register_id?: string;
+  reference_doc?: string;
+  description: string;
+  operator_id?: string;
+  operator_name?: string;
+  date: string;
+}
+
 export const apiHelpers = {
   login: (email: string, password: string) =>
     api.post<{ access_token: string; refresh_token: string; expires_in: number; user: User }>('/auth/login', { email, password }),
@@ -242,6 +260,16 @@ export const apiHelpers = {
 
   salesSummary: (params?: { date_from?: string; date_to?: string }) => api.get<any>('/reports/sales-summary', { params }),
   inventoryValue: () => api.get<any>('/reports/inventory-value'),
+  kardex: (params?: {
+    product_id?: string;
+    type?: string;
+    date_from?: string;
+    date_to?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }) =>
+    api.get<{ results: KardexEntry[]; total: number; limit: number; offset: number }>('/reports/kardex', { params }),
 
   getSettings: () => api.get<Record<string, unknown>>('/settings'),
   updateSetting: (key: string, value: unknown) => api.patch(`/settings/${key}`, { value }),

@@ -3,6 +3,8 @@ import { useAuth } from '../contexts/AuthContext';
 import {
   LayoutDashboard,
   Package,
+  Tag,
+  BookOpen,
   ShoppingCart,
   Users,
   Receipt,
@@ -23,6 +25,8 @@ import { useToast } from './Toast';
 const navigation = [
   { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
   { name: 'Produtos', href: '/products', icon: Package },
+  { name: 'Etiquetas', href: '/etiquetas', icon: Tag },
+  { name: 'Kardex', href: '/kardex', icon: BookOpen, roles: ['ADMIN', 'MANAGER'] },
   { name: 'Vendas', href: '/sales', icon: ShoppingCart },
   { name: 'Clientes', href: '/customers', icon: Users },
   { name: 'Caixa', href: '/cash-register', icon: Receipt },
@@ -46,7 +50,11 @@ export function Layout() {
     toast({ title: 'Desconectado', message: 'Você foi desconectado com sucesso', type: 'success' });
   };
 
-  const filteredNavigation = navigation.filter((item) => !item.adminOnly || user?.role === 'ADMIN');
+  const filteredNavigation = navigation.filter((item) => {
+    if (item.adminOnly && user?.role !== 'ADMIN') return false;
+    if (item.roles && !item.roles.includes(user?.role ?? '')) return false;
+    return true;
+  });
 
   return (
     <div className="min-h-screen bg-gray-50 flex">

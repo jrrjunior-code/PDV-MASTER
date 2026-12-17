@@ -7,6 +7,8 @@ import { ToastProvider } from './components/Toast';
 import { LoginPage } from './pages/auth/LoginPage';
 import { DashboardPage } from './pages/dashboard/DashboardPage';
 import { ProductsPage } from './pages/products/ProductsPage';
+import { LabelsPage } from './pages/products/LabelsPage';
+import { KardexPage } from './pages/products/KardexPage';
 import { SalesPage } from './pages/sales/SalesPage';
 import { CustomersPage } from './pages/customers/CustomersPage';
 import { CashRegisterPage } from './pages/cash/CashRegisterPage';
@@ -56,6 +58,8 @@ function App() {
                 <Route path="/" element={<Navigate to="/dashboard" replace />} />
                 <Route path="dashboard" element={<DashboardPage />} />
                 <Route path="products" element={<ProductsPage />} />
+                <Route path="etiquetas" element={<LabelsPage />} />
+                <Route path="kardex" element={<KardexPage />} />
                 <Route path="sales" element={<SalesPage />} />
                 <Route path="customers" element={<CustomersPage />} />
                 <Route path="cash-register" element={<CashRegisterPage />} />

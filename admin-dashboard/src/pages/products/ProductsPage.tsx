@@ -1,7 +1,8 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiHelpers } from '../../lib/api';
-import { Plus, Search, Edit, Trash2, X, Package, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Plus, Search, Edit, Trash2, X, Package, ChevronLeft, ChevronRight, Tag, BookOpen } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 
 const UNITS = ['UN', 'KG', 'L', 'M'];
@@ -89,7 +90,10 @@ export function ProductsPage() {
           <h1 className="text-2xl font-bold text-gray-900">Produtos</h1>
           <p className="text-gray-500 mt-1">Gerencie seu catálogo de produtos</p>
         </div>
-        <button onClick={handleOpenCreate} className="btn-primary"><Plus className="w-4 h-4" /> Novo Produto</button>
+        <div className="flex items-center gap-2">
+          <Link to="/etiquetas" className="btn-secondary"><Tag className="w-4 h-4" /> Etiquetas</Link>
+          <button onClick={handleOpenCreate} className="btn-primary"><Plus className="w-4 h-4" /> Novo Produto</button>
+        </div>
       </div>
 
       <div className="card">
@@ -146,6 +150,7 @@ export function ProductsPage() {
                           <td><span className={product.is_active ? 'badge badge-success' : 'badge badge-gray'}>{product.is_active ? 'Ativo' : 'Inativo'}</span></td>
                           <td>
                             <div className="flex items-center gap-1">
+                              <Link to={`/kardex?product_id=${product.id}`} className="p-1.5 rounded hover:bg-gray-100 text-gray-600" title="Kardex do produto"><BookOpen className="w-4 h-4" /></Link>
                               <button onClick={() => handleOpenEdit(product)} className="p-1.5 rounded hover:bg-gray-100 text-gray-600" title="Editar"><Edit className="w-4 h-4" /></button>
                               <button onClick={() => handleDelete(product)} className="p-1.5 rounded hover:bg-gray-100 text-danger-600" title="Desativar"><Trash2 className="w-4 h-4" /></button>
                             </div>

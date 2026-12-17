@@ -789,6 +789,85 @@ api.get('/reports/inventory-value', async (c) => {
   return c.json(value);
 });
 
+// Kardex (livro de movimentações de estoque)
+api.get('/reports/kardex', async (c) => {
+  requirePermission(c, 'reports:read');
+  const {
+    product_id,
+    type,
+    date_from,
+    date_to,
+    q,
+    limit = '50',
+    offset = '0',
+  } = c.req.query();
+
+  const allowedTypes = ['SALE', 'ADJUSTMENT', 'SUPPLY', 'BLEED', 'OPENING', 'CLOSING'];
+  const filters: string[] = [];
+  const params: (string | number)[] = [];
+
+  if (product_id) {
+    filters.push('k.product_id = ?');
+    params.push(product_id);
+  }
+  if (type && allowedTypes.includes(type)) {
+    filters.push('k.type = ?');
+    params.push(type);
+  }
+  if (date_from) {
+    filters.push('date(k.date) >= date(?)');
+    params.push(date_from);
+  }
+  if (date_to) {
+    filters.push('date(k.date) <= date(?)');
+    params.push(date_to);
+  }
+  if (q && q.trim()) {
+    const term = `%${q.trim()}%`;
+    filters.push('(p.name LIKE ? OR p.code LIKE ? OR k.description LIKE ? OR k.reference_doc LIKE ?)');
+    params.push(term, term, term, term);
+  }
+
+  const where = filters.length > 0 ? `WHERE ${filters.join(' AND ')}` : '';
+  const safeLimit = Math.min(Math.max(parseInt(limit) || 50, 1), 200);
+  const safeOffset = Math.max(parseInt(offset) || 0, 0);
+
+  const rows = await c.env.DB.prepare(`
+    SELECT k.id, k.product_id,
+           COALESCE(p.code, 'DELETADO') AS product_code,
+           COALESCE(p.name, 'Produto Desconhecido') AS product_name,
+           COALESCE(p.unit, 'UN') AS product_unit,
+           k.type, k.quantity, k.balance_after,
+           k.sale_id, k.register_id, k.reference_doc, k.description,
+           k.operator_id, k.date,
+           u.name AS operator_name
+    FROM kardex k
+    LEFT JOIN products p ON p.id = k.product_id
+    LEFT JOIN users u ON u.id = k.operator_id
+    ${where}
+    ORDER BY k.date DESC, k.created_at DESC
+    LIMIT ? OFFSET ?
+  `).bind(...params, safeLimit, safeOffset).all();
+
+  const countRow: any = await c.env.DB.prepare(`
+    SELECT COUNT(*) AS total
+    FROM kardex k
+    LEFT JOIN products p ON p.id = k.product_id
+    ${where}
+  `).bind(...params).first();
+
+  return c.json({
+    results: (rows.results as any[]).map((row) => ({
+      ...row,
+      quantity: Number(row.quantity),
+      balance_after: Number(row.balance_after),
+    })),
+    total: Number(countRow?.total ?? 0),
+    limit: safeLimit,
+    offset: safeOffset,
+  });
+});
+
 // ---- Settings ----
 api.get('/settings', async (c) => {
   requirePermission(c, 'settings:read');
