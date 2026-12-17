@@ -118,6 +118,31 @@ app.get('/health', (c) => c.json({
   timestamp: new Date().toISOString()
 }));
 
+// API info (sem auth) — GET / e GET /api
+const apiInfo = (c: any) => c.json({
+  name: 'PDV Master API',
+  version: c.env.APP_VERSION,
+  env: c.env.APP_ENV,
+  status: 'operational',
+  timestamp: new Date().toISOString(),
+  endpoints: {
+    health: '/health',
+    auth: '/api/auth/login',
+    users: '/api/users',
+    products: '/api/products',
+    customers: '/api/customers',
+    sales: '/api/sales',
+    cash_register: '/api/cash-register',
+    financial: '/api/financial',
+    reports: '/api/reports',
+    settings: '/api/settings',
+    fiscal: '/api/fiscal/status',
+  },
+});
+app.get('/', apiInfo);
+app.get('/api', apiInfo);
+app.get('/api/', apiInfo);
+
 // ============================================================================
 // ROTAS PÚBLICAS (Auth opcional)
 // ============================================================================
@@ -351,6 +376,37 @@ api.get('/products', async (c) => {
   const results = await c.env.DB.prepare(query).bind(...params).all();
   const countRow: any = await c.env.DB.prepare(countQuery).bind(...countParams).first();
   return c.json({ results: results.results, total: Number(countRow?.total ?? 0) });
+});
+
+api.get('/products/search', async (c) => {
+  requirePermission(c, 'products:read');
+  const q = c.req.query('q')?.trim();
+  if (!q || q.length < 2) return c.json({ results: [] });
+
+  try {
+    // Busca FTS5
+    const results = await c.env.DB.prepare(`
+      SELECT p.id, p.code, p.name, p.price, p.stock, p.unit, p.image_url,
+             snippet(products_fts, 1, '<mark>', '</mark>', '...', 32) as snippet
+      FROM products_fts
+      JOIN products p ON products_fts.rowid = p.rowid
+      WHERE products_fts MATCH ? AND p.is_active = 1
+      ORDER BY rank
+      LIMIT 20
+    `).bind(q).all();
+    return c.json({ results: results.results });
+  } catch {
+    // Fallback LIKE para consultas que o FTS5 não aceita (ex.: símbolos)
+    const term = `%${q}%`;
+    const results = await c.env.DB.prepare(`
+      SELECT id, code, name, price, stock, unit, image_url, NULL as snippet
+      FROM products
+      WHERE is_active = 1 AND (name LIKE ? OR code LIKE ? OR description LIKE ?)
+      ORDER BY name
+      LIMIT 20
+    `).bind(term, term, term).all();
+    return c.json({ results: results.results });
+  }
 });
 
 api.get('/products/low-stock', async (c) => {
