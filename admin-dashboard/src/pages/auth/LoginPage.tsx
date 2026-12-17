@@ -35,7 +35,9 @@ export function LoginPage() {
       toast({ title: 'Bem-vindo!', message: 'Login realizado com sucesso', type: 'success' });
       navigate('/dashboard');
     } catch (error: any) {
-      const message = error.response?.data?.error || 'Credenciais inválidas';
+      const message =
+        error.response?.data?.error ||
+        (error.response ? 'Credenciais inválidas' : 'Não foi possível conectar ao servidor. Tente novamente.');
       toast({ title: 'Erro no login', message, type: 'error' });
     } finally {
       setLoading(false);

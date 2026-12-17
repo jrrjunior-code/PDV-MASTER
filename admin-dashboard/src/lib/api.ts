@@ -1,6 +1,10 @@
 import axios, { AxiosError, InternalAxiosRequestConfig, AxiosResponse } from 'axios';
 
-const API_BASE = (import.meta as any).env?.VITE_API_BASE || '/api';
+const API_BASE =
+  (import.meta as any).env?.VITE_API_BASE ||
+  ((import.meta as any).env?.PROD
+    ? 'https://pdv-master-worker.pdv-master.workers.dev/api'
+    : '/api');
 
 export const api = axios.create({
   baseURL: API_BASE,
@@ -29,7 +33,10 @@ api.interceptors.response.use(
   async (error: AxiosError) => {
     const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
 
-    if (error.response?.status === 401 && !originalRequest._retry) {
+    const isAuthEndpoint =
+      originalRequest.url?.includes('/auth/login') || originalRequest.url?.includes('/auth/refresh');
+
+    if (error.response?.status === 401 && !originalRequest._retry && !isAuthEndpoint) {
       if (isRefreshing) {
         return new Promise((resolve, reject) => {
           failedQueue.push({ resolve, reject });
@@ -46,7 +53,7 @@ api.interceptors.response.use(
         const refreshToken = localStorage.getItem('refresh_token');
         if (!refreshToken) throw new Error('No refresh token');
 
-        const response = await axios.post(`${(import.meta as any).env?.VITE_API_BASE || '/api'}/auth/refresh`, {
+        const response = await axios.post(`${API_BASE}/auth/refresh`, {
           refresh_token: refreshToken,
         });
         const { access_token } = response.data;
