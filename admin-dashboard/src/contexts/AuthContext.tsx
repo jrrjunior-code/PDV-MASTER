@@ -15,7 +15,7 @@ interface AuthContextType {
   user: User | null;
   isAuthenticated: boolean;
   loading: boolean;
-  login: (email: string, password: string) => Promise<void>;
+  login: (email: string, password: string) => Promise<User>;
   logout: () => void;
   refreshUser: () => Promise<void>;
 }
@@ -57,7 +57,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     localStorage.setItem('refresh_token', refresh_token);
     api.defaults.headers.common['Authorization'] = `Bearer ${access_token}`;
 
-    await refreshUser();
+    const me = await api.get('/auth/me');
+    const loggedUser = me.data.user as User;
+    setUser(loggedUser);
+    return loggedUser;
   };
 
   const logout = () => {

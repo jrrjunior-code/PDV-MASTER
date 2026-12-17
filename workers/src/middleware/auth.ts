@@ -16,6 +16,7 @@ import { createMiddleware } from 'hono/factory';
 import { verify } from 'hono/jwt';
 import { D1Database } from '@cloudflare/workers-types';
 import { Context, Next } from 'hono';
+import { HTTPException } from 'hono/http-exception';
 
 // ============================================================================
 // TIPOS
@@ -116,12 +117,10 @@ const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     'audit:read'
   ],
   CASHIER: [
-    'sales:create', 'sales:read',
+    'sales:create',
     'products:read',
-    'customers:create', 'customers:read', 'customers:update',
-    'cash_register:open', 'cash_register:close', 'cash_register:supply', 'cash_register:bleed', 'cash_register:read',
-    'financial:create', 'financial:read',
-    'settings:read'
+    'customers:read',
+    'cash_register:open', 'cash_register:close', 'cash_register:read'
   ]
 };
 
@@ -171,6 +170,9 @@ export const authMiddleware = createMiddleware<{ Bindings: Env; Variables: AuthC
 
       await next();
     } catch (err) {
+      if (err instanceof HTTPException) {
+        throw err;
+      }
       if (err instanceof Error && err.message.includes('expired')) {
         return c.json({ error: 'Token expirado' }, 401);
       }
@@ -190,7 +192,7 @@ export const authMiddleware = createMiddleware<{ Bindings: Env; Variables: AuthC
 export function requirePermission(c: Context<{ Variables: AuthContext }>, permission: Permission): void {
   const perms = c.get('permissions');
   if (!perms.includes(permission)) {
-    throw new Error(`PermissÃ£o negada: ${permission}`);
+    throw new HTTPException(403, { message: `Permissão negada: ${permission}` });
   }
 }
 
@@ -200,7 +202,7 @@ export function requirePermission(c: Context<{ Variables: AuthContext }>, permis
 export function requireAnyPermission(c: Context<{ Variables: AuthContext }>, permissions: Permission[]): void {
   const perms = c.get('permissions');
   if (!permissions.some(p => perms.includes(p))) {
-    throw new Error(`PermissÃ£o negada: requer uma de [${permissions.join(', ')}]`);
+    throw new HTTPException(403, { message: `Permissão negada: requer uma de [${permissions.join(', ')}]` });
   }
 }
 
@@ -213,7 +215,7 @@ export function requireRole(c: Context<{ Variables: AuthContext }>, minRole: Use
   const userLevel = hierarchy.indexOf(user.role);
   const requiredLevel = hierarchy.indexOf(minRole);
   if (userLevel < requiredLevel) {
-    throw new Error(`Role insuficiente: requer ${minRole} ou superior`);
+    throw new HTTPException(403, { message: `Role insuficiente: requer ${minRole} ou superior` });
   }
 }
 

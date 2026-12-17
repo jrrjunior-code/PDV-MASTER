@@ -24,19 +24,21 @@ import {
 import { useState } from 'react';
 import { useToast } from './Toast';
 
+const STAFF_ROLES = ['ADMIN', 'MANAGER'];
+
 const navigation = [
-  { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
+  { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard, roles: STAFF_ROLES },
   { name: 'Frente de Caixa', href: '/pos', icon: Store },
-  { name: 'Produtos', href: '/products', icon: Package },
-  { name: 'Etiquetas', href: '/etiquetas', icon: Tag },
-  { name: 'Kardex', href: '/kardex', icon: BookOpen, roles: ['ADMIN', 'MANAGER'] },
-  { name: 'Vendas', href: '/sales', icon: ShoppingCart },
-  { name: 'Clientes', href: '/customers', icon: Users },
-  { name: 'Caixa', href: '/cash-register', icon: Receipt },
-  { name: 'Financeiro', href: '/financial', icon: CreditCard },
-  { name: 'Fornecedores', href: '/suppliers', icon: Truck, roles: ['ADMIN', 'MANAGER'] },
-  { name: 'Relatórios', href: '/reports', icon: FileText, roles: ['ADMIN', 'MANAGER'] },
-  { name: 'Configurações', href: '/settings', icon: Settings },
+  { name: 'Produtos', href: '/products', icon: Package, roles: STAFF_ROLES },
+  { name: 'Etiquetas', href: '/etiquetas', icon: Tag, roles: STAFF_ROLES },
+  { name: 'Kardex', href: '/kardex', icon: BookOpen, roles: STAFF_ROLES },
+  { name: 'Vendas', href: '/sales', icon: ShoppingCart, roles: STAFF_ROLES },
+  { name: 'Clientes', href: '/customers', icon: Users, roles: STAFF_ROLES },
+  { name: 'Caixa', href: '/cash-register', icon: Receipt, roles: STAFF_ROLES },
+  { name: 'Financeiro', href: '/financial', icon: CreditCard, roles: STAFF_ROLES },
+  { name: 'Fornecedores', href: '/suppliers', icon: Truck, roles: STAFF_ROLES },
+  { name: 'Relatórios', href: '/reports', icon: FileText, roles: STAFF_ROLES },
+  { name: 'Configurações', href: '/settings', icon: Settings, roles: STAFF_ROLES },
   { name: 'Usuários', href: '/users', icon: UserCog, adminOnly: true },
 ];
 

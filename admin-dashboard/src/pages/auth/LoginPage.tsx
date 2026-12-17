@@ -31,9 +31,9 @@ export function LoginPage() {
 
     setLoading(true);
     try {
-      await login(email, password);
+      const loggedUser = await login(email, password);
       toast({ title: 'Bem-vindo!', message: 'Login realizado com sucesso', type: 'success' });
-      navigate('/dashboard');
+      navigate(loggedUser.role === 'CASHIER' ? '/pos' : '/dashboard', { replace: true });
     } catch (error: any) {
       const message =
         error.response?.data?.error ||

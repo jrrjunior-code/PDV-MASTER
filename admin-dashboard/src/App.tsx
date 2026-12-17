@@ -48,6 +48,19 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+function RoleHome() {
+  const { user } = useAuth();
+  return <Navigate to={user?.role === 'CASHIER' ? '/pos' : '/dashboard'} replace />;
+}
+
+function StaffRoute({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
+  if (user?.role === 'CASHIER') {
+    return <Navigate to="/pos" replace />;
+  }
+  return <>{children}</>;
+}
+
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
@@ -57,22 +70,22 @@ function App() {
             <Routes>
               <Route path="/login" element={<LoginPage />} />
               <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
-                <Route path="/" element={<Navigate to="/dashboard" replace />} />
-                <Route path="dashboard" element={<DashboardPage />} />
+                <Route path="/" element={<RoleHome />} />
+                <Route path="dashboard" element={<StaffRoute><DashboardPage /></StaffRoute>} />
                 <Route path="pos" element={<PosPage />} />
-                <Route path="products" element={<ProductsPage />} />
-                <Route path="etiquetas" element={<LabelsPage />} />
-                <Route path="kardex" element={<KardexPage />} />
-                <Route path="sales" element={<SalesPage />} />
-                <Route path="customers" element={<CustomersPage />} />
-                <Route path="suppliers" element={<SuppliersPage />} />
-                <Route path="cash-register" element={<CashRegisterPage />} />
-                <Route path="financial" element={<FinancialPage />} />
-                <Route path="reports" element={<ReportsPage />} />
-                <Route path="settings" element={<SettingsPage />} />
-                <Route path="users" element={<UsersPage />} />
+                <Route path="products" element={<StaffRoute><ProductsPage /></StaffRoute>} />
+                <Route path="etiquetas" element={<StaffRoute><LabelsPage /></StaffRoute>} />
+                <Route path="kardex" element={<StaffRoute><KardexPage /></StaffRoute>} />
+                <Route path="sales" element={<StaffRoute><SalesPage /></StaffRoute>} />
+                <Route path="customers" element={<StaffRoute><CustomersPage /></StaffRoute>} />
+                <Route path="suppliers" element={<StaffRoute><SuppliersPage /></StaffRoute>} />
+                <Route path="cash-register" element={<StaffRoute><CashRegisterPage /></StaffRoute>} />
+                <Route path="financial" element={<StaffRoute><FinancialPage /></StaffRoute>} />
+                <Route path="reports" element={<StaffRoute><ReportsPage /></StaffRoute>} />
+                <Route path="settings" element={<StaffRoute><SettingsPage /></StaffRoute>} />
+                <Route path="users" element={<StaffRoute><UsersPage /></StaffRoute>} />
               </Route>
-              <Route path="*" element={<Navigate to="/dashboard" replace />} />
+              <Route path="*" element={<RoleHome />} />
             </Routes>
           </ToastProvider>
         </AuthProvider>

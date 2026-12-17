@@ -15,7 +15,7 @@ import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { prettyJSON } from 'hono/pretty-json';
 import { HTTPException } from 'hono/http-exception';
-import { authMiddleware, requirePermission, requireRole, generateTokens, refreshAccessToken, invalidateUserTokens, AuthContext, AuthUser } from './middleware/auth';
+import { authMiddleware, requirePermission, requireAnyPermission, requireRole, generateTokens, refreshAccessToken, invalidateUserTokens, AuthContext, AuthUser } from './middleware/auth';
 import { InventoryService } from './services/inventory';
 import { CashRegisterService } from './services/cashRegister';
 import { hashPassword, verifyPassword } from './services/auth';
@@ -895,7 +895,7 @@ api.get('/cash-register/current', async (c) => {
 });
 
 api.post('/cash-register/transaction', async (c) => {
-  requirePermission(c, 'cash_register:read');
+  requireAnyPermission(c, ['cash_register:supply', 'cash_register:bleed']);
   const { type, amount, description, reference_id } = await c.req.json();
   const register = await c.get('cashRegister').getOpenRegisterByOperator(c.get('user').id);
   if (!register) throw new HTTPException(400, { message: 'Nenhum caixa aberto' });
@@ -2000,7 +2000,7 @@ app.onError((err, c) => {
     return c.json({ error: err.message }, err.status);
   }
   const message = err instanceof Error ? err.message : '';
-  if (message.startsWith('Permissão negada') || message.startsWith('Role insuficiente')) {
+  if (message.includes('negada') || message.startsWith('Role insuficiente')) {
     return c.json({ error: message }, 403);
   }
   return c.json({ error: 'Erro interno do servidor' }, 500);

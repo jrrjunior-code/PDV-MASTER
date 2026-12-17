@@ -7,6 +7,7 @@ import {
   CreditCard, Layers, X, Printer, FileText, CheckCircle, Receipt, User,
 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
+import { useAuth } from '../../contexts/AuthContext';
 import { format } from 'date-fns';
 
 const money = (v: number | null | undefined) =>
@@ -44,6 +45,8 @@ interface PaymentPart {
 export function PosPage() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const { user } = useAuth();
+  const canManageRegister = user?.role === 'ADMIN' || user?.role === 'MANAGER';
 
   const [searchTerm, setSearchTerm] = useState('');
   const [debouncedTerm, setDebouncedTerm] = useState('');
@@ -428,9 +431,11 @@ export function PosPage() {
             Caixa aberto desde {register.opened_at ? format(new Date(register.opened_at), 'dd/MM/yyyy HH:mm') : '—'} · Saldo {money(register.current_balance)}
           </p>
         </div>
-        <Link to="/cash-register" className="btn-secondary self-start">
-          <Receipt className="w-4 h-4" /> Gerenciar Caixa
-        </Link>
+        {canManageRegister && (
+          <Link to="/cash-register" className="btn-secondary self-start">
+            <Receipt className="w-4 h-4" /> Gerenciar Caixa
+          </Link>
+        )}
       </div>
 
       {lastSale && (
