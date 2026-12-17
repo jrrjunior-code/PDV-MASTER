@@ -71,12 +71,14 @@ CREATE TABLE products (
     cest TEXT CHECK (cest GLOB '[0-9][0-9].[0-9][0-9][0-9].[0-9][0-9]'),
     origin TEXT DEFAULT '0' CHECK (origin IN ('0','1','2')),
     tax_group TEXT CHECK (tax_group IN ('A','B','C')),
-    unit TEXT DEFAULT 'UN' CHECK (unit IN ('UN','KG','L','M')),
+    unit TEXT DEFAULT 'UN',
     barcode TEXT,
     description TEXT,
 
     is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0,1)),
     image_url TEXT,
+    supplier_name TEXT,
+    image_name TEXT,
 
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -101,6 +103,15 @@ CREATE TABLE customers (
     credit_limit REAL DEFAULT 0 CHECK (credit_limit >= 0),
     current_debt REAL DEFAULT 0 CHECK (current_debt >= 0),
     is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0,1)),
+    birth_date TEXT,
+    postal_code TEXT,
+    city TEXT,
+    state TEXT,
+    neighborhood TEXT,
+    street_complement TEXT,
+    street_number TEXT,
+    reference_point TEXT,
+    cellphone TEXT,
 
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -258,7 +269,9 @@ CREATE TABLE financial_records (
 CREATE TABLE suppliers (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    document TEXT NOT NULL UNIQUE CHECK (document GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]' OR document GLOB '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'),
+    document TEXT NOT NULL UNIQUE CHECK (
+        length(document) IN (11, 14) AND document NOT GLOB '*[^0-9]*'
+    ),
     email TEXT,
     phone TEXT,
     address TEXT,
@@ -266,6 +279,15 @@ CREATE TABLE suppliers (
     created_by TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    fantasy_name TEXT,
+    postal_code TEXT,
+    city TEXT,
+    state TEXT,
+    neighborhood TEXT,
+    street_complement TEXT,
+    street_number TEXT,
+    reference_point TEXT,
+    cellphone TEXT,
 
     FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
 );
