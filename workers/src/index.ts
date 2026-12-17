@@ -21,6 +21,42 @@ import { CashRegisterService } from './services/cashRegister';
 import { hashPassword, verifyPassword } from './services/auth';
 import { FiscalService } from './services/fiscalService';
 import { createAcbrService } from './services/acbrService';
+import {
+  priceSale,
+  SalePricingError,
+  type RequestedSaleItem,
+  type StockedProduct,
+  type GlobalDiscount,
+} from './services/salePricing';
+
+// ============================================================================
+// HELPERS GERAIS
+// ============================================================================
+
+const round2 = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+
+const digitsOnly = (value: unknown) => String(value ?? '').replace(/\D/g, '');
+
+const sha256Hex = async (text: string): Promise<string> => {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+};
+
+const formatNcm = (value?: string | null): string | null => {
+  if (!value) return null;
+  const digits = String(value).replace(/\D/g, '');
+  if (!digits) return null;
+  return digits.length === 8 ? `${digits.slice(0, 4)}.${digits.slice(4, 6)}.${digits.slice(6, 8)}` : String(value).trim();
+};
+
+const formatCest = (value?: string | null): string | null => {
+  if (!value) return null;
+  const digits = String(value).replace(/\D/g, '');
+  if (!digits) return null;
+  return digits.length === 7 ? `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 7)}` : String(value).trim();
+};
+
+const PAYMENT_METHODS = ['CASH', 'PIX', 'CARD', 'CREDIT', 'DEBIT'] as const;
 
 // ============================================================================
 // TIPOS DE AMBIENTE
@@ -134,14 +170,33 @@ const apiInfo = (c: any) => c.json({
     sales: '/api/sales',
     cash_register: '/api/cash-register',
     financial: '/api/financial',
+    suppliers: '/api/suppliers',
     reports: '/api/reports',
     settings: '/api/settings',
     fiscal: '/api/fiscal/status',
+    uploads: '/api/uploads',
   },
 });
 app.get('/', apiInfo);
 app.get('/api', apiInfo);
 app.get('/api/', apiInfo);
+
+// Arquivos enviados (imagens, PDFs, certificados) armazenados no R2 ASSETS_BUCKET
+app.get('/uploads/:filename', async (c) => {
+  const filename = c.req.param('filename');
+  if (!/^[A-Za-z0-9._-]+$/.test(filename)) {
+    return c.json({ error: 'Nome de arquivo inválido' }, 400);
+  }
+  const object = await c.env.ASSETS_BUCKET.get(`uploads/${filename}`);
+  if (!object) return c.json({ error: 'Arquivo não encontrado' }, 404);
+
+  const headers = new Headers();
+  object.writeHttpMetadata(headers);
+  if (!headers.get('Content-Type')) headers.set('Content-Type', 'application/octet-stream');
+  headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+  headers.set('ETag', object.httpEtag);
+  return new Response(object.body, { headers });
+});
 
 // ============================================================================
 // ROTAS PÚBLICAS (Auth opcional)
@@ -381,12 +436,24 @@ api.get('/products', async (c) => {
 api.get('/products/search', async (c) => {
   requirePermission(c, 'products:read');
   const q = c.req.query('q')?.trim();
-  if (!q || q.length < 2) return c.json({ results: [] });
+  if (!q) return c.json({ results: [] });
+
+  // Leitura exata de código/barras (PDV) tem prioridade
+  const exact = await c.env.DB.prepare(`
+    SELECT id, code, name, price, stock, unit, barcode, image_url, NULL as snippet
+    FROM products
+    WHERE is_active = 1 AND (code = ? OR barcode = ?)
+    ORDER BY name
+    LIMIT 5
+  `).bind(q, q).all();
+  if (exact.results.length > 0) return c.json({ results: exact.results });
+
+  if (q.length < 2) return c.json({ results: [] });
 
   try {
     // Busca FTS5
     const results = await c.env.DB.prepare(`
-      SELECT p.id, p.code, p.name, p.price, p.stock, p.unit, p.image_url,
+      SELECT p.id, p.code, p.name, p.price, p.stock, p.unit, p.barcode, p.image_url,
              snippet(products_fts, 1, '<mark>', '</mark>', '...', 32) as snippet
       FROM products_fts
       JOIN products p ON products_fts.rowid = p.rowid
@@ -399,12 +466,12 @@ api.get('/products/search', async (c) => {
     // Fallback LIKE para consultas que o FTS5 não aceita (ex.: símbolos)
     const term = `%${q}%`;
     const results = await c.env.DB.prepare(`
-      SELECT id, code, name, price, stock, unit, image_url, NULL as snippet
+      SELECT id, code, name, price, stock, unit, barcode, image_url, NULL as snippet
       FROM products
-      WHERE is_active = 1 AND (name LIKE ? OR code LIKE ? OR description LIKE ?)
+      WHERE is_active = 1 AND (name LIKE ? OR code LIKE ? OR barcode LIKE ? OR description LIKE ?)
       ORDER BY name
       LIMIT 20
-    `).bind(term, term, term).all();
+    `).bind(term, term, term, term).all();
     return c.json({ results: results.results });
   }
 });
@@ -439,6 +506,275 @@ api.post('/products', async (c) => {
   ).run();
   
   return c.json({ id }, 201);
+});
+
+// ---- Importação CSV de produtos ----
+interface ImportedProductInput {
+  code: string;
+  name: string;
+  price?: number;
+  cost?: number;
+  stock?: number;
+  minStock?: number;
+  unit?: string;
+  ncm?: string;
+  cest?: string;
+  origin?: string;
+  taxGroup?: string;
+  barcode?: string;
+  description?: string;
+  imageUrl?: string;
+}
+
+function validateImportedProducts(raw: unknown): { ok: true; products: ImportedProductInput[] } | { ok: false; error: string } {
+  if (!Array.isArray(raw) || raw.length === 0) return { ok: false, error: 'Nenhum produto informado' };
+  if (raw.length > 1000) return { ok: false, error: 'Limite de 1000 produtos por importação excedido' };
+  const products: ImportedProductInput[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item: any = raw[i] ?? {};
+    const code = String(item.code ?? '').trim();
+    const name = String(item.name ?? '').trim();
+    if (!code || code.length > 20) return { ok: false, error: `Produto ${i + 1}: código inválido (1 a 20 caracteres)` };
+    if (!name || name.length > 100) return { ok: false, error: `Produto ${i + 1}: nome inválido (1 a 100 caracteres)` };
+    const num = (v: unknown) => (v === undefined || v === null || v === '' ? undefined : Number(v));
+    const price = num(item.price);
+    const cost = num(item.cost);
+    const stock = num(item.stock);
+    const minStock = num(item.minStock ?? item.min_stock);
+    if (price !== undefined && (!Number.isFinite(price) || price < 0)) return { ok: false, error: `Produto ${code}: preço inválido` };
+    if (cost !== undefined && (!Number.isFinite(cost) || cost < 0)) return { ok: false, error: `Produto ${code}: custo inválido` };
+    if (stock !== undefined && (!Number.isFinite(stock) || stock < 0)) return { ok: false, error: `Produto ${code}: estoque inválido` };
+    if (minStock !== undefined && (!Number.isFinite(minStock) || minStock < 0)) return { ok: false, error: `Produto ${code}: estoque mínimo inválido` };
+    const ncmRaw = item.ncm !== undefined && item.ncm !== null ? String(item.ncm).trim() : '';
+    if (ncmRaw && ncmRaw.replace(/\D/g, '').length !== 8) return { ok: false, error: `Produto ${code}: NCM inválido (informe 8 dígitos)` };
+    const cestRaw = item.cest !== undefined && item.cest !== null ? String(item.cest).trim() : '';
+    if (cestRaw && cestRaw.replace(/\D/g, '').length !== 7) return { ok: false, error: `Produto ${code}: CEST inválido (informe 7 dígitos)` };
+    products.push({
+      code,
+      name,
+      price,
+      cost,
+      stock,
+      minStock,
+      unit: item.unit !== undefined && item.unit !== null && String(item.unit).trim() ? String(item.unit).trim().slice(0, 10) : undefined,
+      ncm: item.ncm !== undefined && item.ncm !== null ? String(item.ncm) : undefined,
+      cest: item.cest !== undefined && item.cest !== null ? String(item.cest) : undefined,
+      origin: item.origin !== undefined && item.origin !== null ? String(item.origin) : undefined,
+      taxGroup: item.taxGroup ?? item.tax_group ?? undefined,
+      barcode: item.barcode !== undefined && item.barcode !== null ? String(item.barcode) : undefined,
+      description: item.description !== undefined && item.description !== null ? String(item.description) : undefined,
+      imageUrl: item.imageUrl ?? item.image_url ?? undefined,
+    });
+  }
+  return { ok: true, products };
+}
+
+api.post('/products/import', async (c) => {
+  requirePermission(c, 'products:create');
+  const body = await c.req.json().catch(() => ({}));
+  const parsed = validateImportedProducts((body as any)?.products);
+  if (!parsed.ok) return c.json({ error: `Dados de importação inválidos: ${parsed.error}` }, 400);
+
+  const products = [...parsed.products].sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0));
+  if (new Set(products.map((p) => p.code)).size !== products.length) {
+    return c.json({ error: 'O arquivo contém códigos de produto duplicados.' }, 400);
+  }
+
+  const userId = c.get('user').id;
+  const now = new Date().toISOString();
+
+  // Busca produtos existentes (em blocos) para decidir insert/update e ajuste de estoque
+  const existingByCode = new Map<string, any>();
+  for (let i = 0; i < products.length; i += 80) {
+    const chunk = products.slice(i, i + 80).map((p) => p.code);
+    const placeholders = chunk.map(() => '?').join(',');
+    const rows = await c.env.DB.prepare(`SELECT * FROM products WHERE code IN (${placeholders})`)
+      .bind(...chunk).all();
+    for (const row of rows.results as any[]) existingByCode.set(String(row.code), row);
+  }
+
+  const statements: D1PreparedStatement[] = [];
+  for (const p of products) {
+    const existing = existingByCode.get(p.code);
+    const origin = ['0', '1', '2'].includes(String(p.origin ?? '')) ? String(p.origin) : undefined;
+    const taxGroup = ['A', 'B', 'C'].includes(String(p.taxGroup ?? '')) ? String(p.taxGroup) : undefined;
+    const ncm = formatNcm(p.ncm);
+    const cest = formatCest(p.cest);
+
+    if (!existing) {
+      const productId = crypto.randomUUID();
+      statements.push(c.env.DB.prepare(`
+        INSERT INTO products (id, code, name, price, cost, stock, min_stock, unit, ncm, cest, origin, tax_group, barcode, description, image_url, is_active, created_at, updated_at, created_by)
+        VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+      `).bind(
+        productId, p.code, p.name, p.price ?? 0, p.cost ?? 0, p.minStock ?? 0,
+        p.unit ?? 'UN', ncm, cest, origin ?? '0', taxGroup ?? 'A',
+        p.barcode ?? null, p.description ?? null, p.imageUrl ?? null,
+        now, now, userId
+      ));
+      if (p.stock !== undefined && p.stock !== 0) {
+        statements.push(c.env.DB.prepare(`
+          INSERT INTO kardex (id, product_id, type, quantity, balance_after, description, operator_id, date, created_at)
+          VALUES (?, ?, 'ADJUSTMENT', ?, ?, 'Ajuste por importação CSV', ?, ?, ?)
+        `).bind(crypto.randomUUID(), productId, p.stock, p.stock, userId, now, now));
+      }
+    } else {
+      statements.push(c.env.DB.prepare(`
+        UPDATE products SET
+          name = ?, price = ?, cost = ?, min_stock = ?, unit = ?, ncm = ?, cest = ?,
+          origin = ?, tax_group = ?, barcode = ?, description = ?, image_url = ?, updated_at = ?
+        WHERE id = ?
+      `).bind(
+        p.name,
+        p.price !== undefined ? p.price : existing.price,
+        p.cost !== undefined ? p.cost : existing.cost,
+        p.minStock !== undefined ? p.minStock : existing.min_stock,
+        p.unit !== undefined ? p.unit : existing.unit,
+        ncm ?? existing.ncm,
+        cest ?? existing.cest,
+        origin ?? existing.origin,
+        taxGroup ?? existing.tax_group,
+        p.barcode !== undefined ? p.barcode : existing.barcode,
+        p.description !== undefined ? p.description : existing.description,
+        p.imageUrl !== undefined ? p.imageUrl : existing.image_url,
+        now,
+        existing.id
+      ));
+      if (p.stock !== undefined && Number(existing.stock) !== p.stock) {
+        const delta = round2(p.stock - Number(existing.stock));
+        statements.push(c.env.DB.prepare(`
+          INSERT INTO kardex (id, product_id, type, quantity, balance_after, description, operator_id, date, created_at)
+          VALUES (?, ?, 'ADJUSTMENT', ?, ?, 'Ajuste por importação CSV', ?, ?, ?)
+        `).bind(crypto.randomUUID(), existing.id, delta, p.stock, userId, now, now));
+      }
+    }
+  }
+
+  try {
+    await c.env.DB.batch(statements);
+    return c.json({ imported: products.length });
+  } catch (error) {
+    console.error('Importação CSV rejeitada:', error);
+    return c.json({ error: 'O lote não foi gravado. Confira os dados e tente novamente.' }, 400);
+  }
+});
+
+// ---- Entrada de produtos por NF-e ----
+api.post('/products/invoice-entry', async (c) => {
+  requirePermission(c, 'products:create');
+  const body: any = await c.req.json().catch(() => ({}));
+
+  const accessKey = digitsOnly(body?.accessKey);
+  if (!/^\d{44}$/.test(accessKey)) {
+    return c.json({ error: 'NF-e inválida (accessKey): informe a chave de acesso com 44 dígitos' }, 400);
+  }
+  const supplier = body?.supplier ?? {};
+  const supplierName = String(supplier.name ?? '').trim();
+  const supplierDoc = digitsOnly(supplier.document);
+  if (!supplierName || supplierName.length > 200) {
+    return c.json({ error: 'NF-e inválida (supplier.name): nome do fornecedor é obrigatório' }, 400);
+  }
+  if (!/^\d{14}$/.test(supplierDoc)) {
+    return c.json({ error: 'NF-e inválida (supplier.document): informe o CNPJ do fornecedor (14 dígitos)' }, 400);
+  }
+
+  const parsedProducts = validateImportedProducts(body?.products);
+  if (!parsedProducts.ok) return c.json({ error: `NF-e inválida (products): ${parsedProducts.error}` }, 400);
+  const invoiceProducts: Array<ImportedProductInput & { quantity: number }> = [];
+  for (let i = 0; i < parsedProducts.products.length; i++) {
+    const base = parsedProducts.products[i];
+    if (!base) continue;
+    const quantity = Number(body?.products?.[i]?.quantity);
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      return c.json({ error: `NF-e inválida (products.${i}.quantity): quantidade deve ser maior que zero` }, 400);
+    }
+    invoiceProducts.push({ ...base, quantity });
+  }
+
+  const userId = c.get('user').id;
+  const now = new Date().toISOString();
+
+  // Idempotência: uma NF-e (accessKey) só pode gerar entradas SUPPLY uma vez
+  const prior: any = await c.env.DB.prepare(
+    "SELECT id FROM kardex WHERE reference_doc = ? AND type = 'SUPPLY' LIMIT 1"
+  ).bind(accessKey).first();
+  if (prior) return c.json({ error: 'Esta NF-e já foi importada.' }, 409);
+
+  // Fornecedor (upsert por documento)
+  const existingSupplier: any = await c.env.DB.prepare(
+    'SELECT id, is_active FROM suppliers WHERE document = ?'
+  ).bind(supplierDoc).first();
+  if (existingSupplier && !existingSupplier.is_active) {
+    return c.json({ error: 'O fornecedor precisa estar ativo para importar a nota.' }, 409);
+  }
+
+  // Produtos existentes por código
+  const sorted = [...invoiceProducts].sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0));
+  const existingByCode = new Map<string, any>();
+  for (let i = 0; i < sorted.length; i += 80) {
+    const chunk = sorted.slice(i, i + 80).map((p) => p.code);
+    const placeholders = chunk.map(() => '?').join(',');
+    const rows = await c.env.DB.prepare(`SELECT * FROM products WHERE code IN (${placeholders})`)
+      .bind(...chunk).all();
+    for (const row of rows.results as any[]) existingByCode.set(String(row.code), row);
+  }
+  for (const p of sorted) {
+    const existing = existingByCode.get(p.code);
+    if (existing && !existing.is_active) {
+      return c.json({ error: `Produto inativo: ${p.code}.` }, 400);
+    }
+  }
+
+  const statements: D1PreparedStatement[] = [];
+
+  if (existingSupplier) {
+    statements.push(c.env.DB.prepare('UPDATE suppliers SET name = ?, updated_at = ? WHERE id = ?')
+      .bind(supplierName, now, existingSupplier.id));
+  } else {
+    statements.push(c.env.DB.prepare(`
+      INSERT INTO suppliers (id, name, document, email, phone, address, is_active, created_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+    `).bind(
+      crypto.randomUUID(), supplierName, supplierDoc,
+      supplier.email || null, supplier.phone || null, supplier.address || null,
+      userId, now, now
+    ));
+  }
+
+  for (const p of sorted) {
+    const existing = existingByCode.get(p.code);
+    const ncm = formatNcm(p.ncm);
+    if (!existing) {
+      statements.push(c.env.DB.prepare(`
+        INSERT INTO products (id, code, name, price, cost, stock, min_stock, unit, ncm, origin, tax_group, is_active, created_at, updated_at, created_by)
+        VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, '0', 'A', 1, ?, ?, ?)
+      `).bind(
+        crypto.randomUUID(), p.code, p.name,
+        p.price !== undefined ? p.price : round2((p.cost ?? 0) * 1.5),
+        p.cost ?? 0,
+        p.unit && p.unit.trim() ? p.unit.trim().toUpperCase().slice(0, 10) : 'UN',
+        ncm, now, now, userId
+      ));
+    } else {
+      statements.push(c.env.DB.prepare(
+        'UPDATE products SET cost = ?, ncm = ?, updated_at = ? WHERE id = ?'
+      ).bind(p.cost !== undefined ? p.cost : existing.cost, ncm ?? existing.ncm, now, existing.id));
+    }
+    // O trigger trigger_kardex_stock_update aplica balance_after em products.stock
+    statements.push(c.env.DB.prepare(`
+      INSERT INTO kardex (id, product_id, type, quantity, balance_after, reference_doc, description, operator_id, date, created_at)
+      SELECT ?, id, 'SUPPLY', ?, stock + ?, ?, 'Entrada por NF-e', ?, ?, ?
+      FROM products WHERE code = ?
+    `).bind(crypto.randomUUID(), p.quantity, p.quantity, accessKey, userId, now, now, p.code));
+  }
+
+  try {
+    await c.env.DB.batch(statements);
+    return c.json({ imported: sorted.length }, 201);
+  } catch (error) {
+    console.error('Falha ao registrar entrada de NF-e:', error);
+    return c.json({ error: 'A entrada não foi gravada. Confira o fornecedor e os itens da nota.' }, 400);
+  }
 });
 
 api.patch('/products/:id', async (c) => {
@@ -497,6 +833,50 @@ api.post('/products/:id/stock/adjustment', async (c) => {
     c.req.param('id'), new_stock, c.get('user').id, description
   );
   return c.json(result);
+});
+
+// ---- Uploads (R2) ----
+const UPLOAD_MAX_SIZE = 5 * 1024 * 1024; // 5MB
+const UPLOAD_ALLOWED_EXTENSIONS = new Set(['jpeg', 'jpg', 'png', 'webp', 'pdf', 'pfx', 'p12']);
+const UPLOAD_ALLOWED_MIME_RE = /^(image\/(jpeg|png|webp)|application\/(pdf|pfx|x-pkcs12|pkcs12|octet-stream)|)$/;
+
+api.post('/uploads', async (c) => {
+  requirePermission(c, 'products:update');
+  try {
+    const contentType = c.req.header('content-type') || '';
+    if (!contentType.includes('multipart/form-data')) {
+      return c.json({ error: 'Envie o arquivo como multipart/form-data (campo "file")' }, 400);
+    }
+    const formData = await c.req.formData();
+    const file = formData.get('file');
+    if (!file || typeof file === 'string') {
+      return c.json({ error: 'Nenhum arquivo enviado' }, 400);
+    }
+    const f = file as File;
+    const dot = f.name.lastIndexOf('.');
+    const ext = dot >= 0 ? f.name.slice(dot + 1).toLowerCase() : '';
+    if (!UPLOAD_ALLOWED_EXTENSIONS.has(ext) || !UPLOAD_ALLOWED_MIME_RE.test(f.type)) {
+      return c.json({ error: 'Apenas imagens, PDFs e certificados são permitidos!' }, 400);
+    }
+    if (f.size > UPLOAD_MAX_SIZE) {
+      return c.json({ error: 'Arquivo muito grande (limite de 5MB)' }, 400);
+    }
+    const filename = `file-${Date.now()}-${Math.round(Math.random() * 1e9)}.${ext}`;
+    await c.env.ASSETS_BUCKET.put(`uploads/${filename}`, await f.arrayBuffer(), {
+      httpMetadata: { contentType: f.type || 'application/octet-stream' },
+    });
+    const fileUrl = `/uploads/${filename}`;
+    const origin = new URL(c.req.url).origin;
+    return c.json({
+      message: 'Arquivo enviado com sucesso',
+      filename,
+      path: fileUrl,
+      url: `${origin}${fileUrl}`,
+    });
+  } catch (error: any) {
+    console.error('Upload error:', error);
+    return c.json({ error: error?.message || 'Erro ao processar upload' }, 500);
+  }
 });
 
 // ---- Cash Register ----
@@ -565,83 +945,498 @@ api.get('/cash-register/:id/validate', async (c) => {
 // ---- Sales ----
 api.get('/sales', async (c) => {
   requirePermission(c, 'sales:read');
-  const { limit = '50', offset = '0', date_from, date_to, operator_id, customer_id, payment_method } = c.req.query();
-  
-  let query = 'SELECT * FROM v_sales_detail WHERE 1=1';
+  const { limit = '50', offset = '0', date_from, date_to, operator_id, customer_id, payment_method, status } = c.req.query();
+
+  const where: string[] = ['1=1'];
   const params: (string | number)[] = [];
-  
-  if (date_from) { query += ' AND date >= ?'; params.push(date_from); }
-  if (date_to) { query += ' AND date <= ?'; params.push(date_to); }
-  if (operator_id) { query += ' AND operator_id = ?'; params.push(operator_id); }
-  if (customer_id) { query += ' AND customer_id = ?'; params.push(customer_id); }
-  if (payment_method) { query += ' AND payment_method = ?'; params.push(payment_method); }
-  
-  query += ' ORDER BY date DESC LIMIT ? OFFSET ?';
-  params.push(parseInt(limit), parseInt(offset));
-  
-  const results = await c.env.DB.prepare(query).bind(...params).all();
-  const countRow: any = await c.env.DB.prepare('SELECT COUNT(*) as total FROM sales WHERE 1=1').first();
+
+  if (date_from) { where.push('date(s.date) >= date(?)'); params.push(date_from); }
+  if (date_to) { where.push('date(s.date) <= date(?)'); params.push(date_to); }
+  if (operator_id) { where.push('s.operator_id = ?'); params.push(operator_id); }
+  if (customer_id) { where.push('s.customer_id = ?'); params.push(customer_id); }
+  if (payment_method) { where.push('s.payment_method = ?'); params.push(payment_method); }
+  if (status === 'cancelled') where.push('s.is_cancelled = 1');
+  if (status === 'active') where.push('s.is_cancelled = 0');
+
+  const whereSql = `WHERE ${where.join(' AND ')}`;
+  const safeLimit = Math.min(Math.max(parseInt(limit) || 50, 1), 200);
+  const safeOffset = Math.max(parseInt(offset) || 0, 0);
+
+  const results = await c.env.DB.prepare(`
+    SELECT s.id, s.date, s.total, s.subtotal, s.discount, s.payment_method,
+           s.fiscal_status, s.is_cancelled, s.cancellation_reason, s.access_key,
+           s.customer_id, s.operator_id, s.register_id, s.notes,
+           u.name AS operator_name,
+           c.name AS customer_name,
+           (SELECT COUNT(*) FROM sale_items si WHERE si.sale_id = s.id) AS item_count
+    FROM sales s
+    LEFT JOIN users u ON u.id = s.operator_id
+    LEFT JOIN customers c ON c.id = s.customer_id
+    ${whereSql}
+    ORDER BY s.date DESC
+    LIMIT ? OFFSET ?
+  `).bind(...params, safeLimit, safeOffset).all();
+
+  const countRow: any = await c.env.DB.prepare(`SELECT COUNT(*) AS total FROM sales s ${whereSql}`)
+    .bind(...params).first();
+
   return c.json({ results: results.results, total: Number(countRow?.total ?? 0) });
+});
+
+// Analytics de vendas (antes de /sales/:id para não colidir com o parâmetro)
+api.get('/sales/analytics/summary', async (c) => {
+  requirePermission(c, 'reports:read');
+  const startDate = c.req.query('startDate') || c.req.query('date_from');
+  const endDate = c.req.query('endDate') || c.req.query('date_to');
+
+  const filters: string[] = [];
+  const params: (string | number)[] = [];
+  if (startDate) { filters.push('date(s.date) >= date(?)'); params.push(startDate); }
+  if (endDate) { filters.push('date(s.date) <= date(?)'); params.push(endDate); }
+  const whereSql = filters.length ? ` AND ${filters.join(' AND ')}` : '';
+
+  const summary: any = await c.env.DB.prepare(`
+    SELECT
+      COUNT(*) AS total_sales,
+      SUM(s.total) AS total_revenue,
+      AVG(s.total) AS average_sale,
+      MIN(s.total) AS min_sale,
+      MAX(s.total) AS max_sale,
+      COUNT(CASE WHEN s.payment_method = 'CASH' THEN 1 END) AS cash_sales,
+      COUNT(CASE WHEN s.payment_method = 'PIX' THEN 1 END) AS pix_sales,
+      COUNT(CASE WHEN s.payment_method = 'CARD' THEN 1 END) AS card_sales,
+      COUNT(CASE WHEN s.payment_method = 'CREDIT' THEN 1 END) AS credit_sales,
+      COUNT(CASE WHEN s.payment_method = 'DEBIT' THEN 1 END) AS debit_sales
+    FROM sales s
+    WHERE s.is_cancelled = 0${whereSql}
+  `).bind(...params).first();
+
+  const topProducts = await c.env.DB.prepare(`
+    SELECT p.name, p.code, SUM(si.quantity) AS total_quantity, SUM(si.total) AS total_revenue
+    FROM sale_items si
+    JOIN sales s ON si.sale_id = s.id
+    JOIN products p ON si.product_id = p.id
+    WHERE s.is_cancelled = 0${whereSql}
+    GROUP BY p.id, p.name, p.code
+    ORDER BY total_quantity DESC
+    LIMIT 10
+  `).bind(...params).all();
+
+  return c.json({
+    summary: {
+      totalSales: Number(summary?.total_sales ?? 0),
+      totalRevenue: Number(summary?.total_revenue ?? 0),
+      averageSale: Number(summary?.average_sale ?? 0),
+      minSale: Number(summary?.min_sale ?? 0),
+      maxSale: Number(summary?.max_sale ?? 0),
+      paymentMethods: {
+        cash: Number(summary?.cash_sales ?? 0),
+        pix: Number(summary?.pix_sales ?? 0),
+        card: Number(summary?.card_sales ?? 0),
+        credit: Number(summary?.credit_sales ?? 0),
+        debit: Number(summary?.debit_sales ?? 0),
+      },
+    },
+    topProducts: (topProducts.results as any[]).map((p) => ({
+      ...p,
+      total_quantity: Number(p.total_quantity),
+      total_revenue: Number(p.total_revenue),
+    })),
+    filters: { startDate, endDate },
+  });
+});
+
+// Resumo do dia (hoje)
+api.get('/sales/daily/summary', async (c) => {
+  requirePermission(c, 'reports:read');
+
+  const summary: any = await c.env.DB.prepare(`
+    SELECT
+      COUNT(*) AS total_sales,
+      SUM(total) AS total_revenue,
+      SUM(CASE WHEN payment_method = 'CASH' THEN total ELSE 0 END) AS cash_revenue,
+      SUM(CASE WHEN payment_method = 'PIX' THEN total ELSE 0 END) AS pix_revenue,
+      SUM(CASE WHEN payment_method = 'CARD' THEN total ELSE 0 END) AS card_revenue,
+      SUM(CASE WHEN payment_method = 'CREDIT' THEN total ELSE 0 END) AS credit_revenue,
+      SUM(CASE WHEN payment_method = 'DEBIT' THEN total ELSE 0 END) AS debit_revenue
+    FROM sales
+    WHERE is_cancelled = 0 AND date(date) = date('now')
+  `).first();
+
+  const recentSales = await c.env.DB.prepare(`
+    SELECT s.id, s.total, s.payment_method, s.date,
+           (SELECT COUNT(*) FROM sale_items si WHERE si.sale_id = s.id) AS item_count
+    FROM sales s
+    WHERE s.is_cancelled = 0 AND date(s.date) = date('now')
+    ORDER BY s.date DESC
+    LIMIT 20
+  `).all();
+
+  return c.json({
+    summary: {
+      totalSales: Number(summary?.total_sales ?? 0),
+      totalRevenue: Number(summary?.total_revenue ?? 0),
+      cashRevenue: Number(summary?.cash_revenue ?? 0),
+      pixRevenue: Number(summary?.pix_revenue ?? 0),
+      cardRevenue: Number(summary?.card_revenue ?? 0),
+      creditRevenue: Number(summary?.credit_revenue ?? 0),
+      debitRevenue: Number(summary?.debit_revenue ?? 0),
+    },
+    recentSales: (recentSales.results as any[]).map((sale) => ({
+      ...sale,
+      total: Number(sale.total),
+      item_count: Number(sale.item_count),
+    })),
+    date: new Date().toISOString().slice(0, 10),
+  });
 });
 
 api.post('/sales', async (c) => {
   requirePermission(c, 'sales:create');
-  const data = await c.req.json();
-  const id = crypto.randomUUID();
+  const body: any = await c.req.json().catch(() => ({}));
+  const operatorId = c.get('user').id;
   const now = new Date().toISOString();
-  
-  // Idempotency
-  if (data.request_id) {
-    const existing = await c.env.DB.prepare(
-      'SELECT id FROM sales WHERE operator_id = ? AND request_id = ?'
-    ).bind(c.get('user').id, data.request_id).first();
-    if (existing) return c.json({ id: existing.id, duplicate: true });
+
+  // ---- Normalização / validação do payload (camelCase legado + snake_case) ----
+  const rawItems = Array.isArray(body.items) ? body.items : [];
+  if (rawItems.length === 0) return c.json({ error: 'Dados inválidos: informe ao menos um item' }, 400);
+
+  const items: RequestedSaleItem[] = [];
+  for (let i = 0; i < rawItems.length; i++) {
+    const raw: any = rawItems[i] ?? {};
+    const productId = String(raw.productId ?? raw.product_id ?? '').trim();
+    const quantity = Number(raw.quantity);
+    if (!productId) return c.json({ error: `Dados inválidos: item ${i + 1} sem produto` }, 400);
+    if (!Number.isFinite(quantity) || quantity < 0.001) {
+      return c.json({ error: `Dados inválidos: quantidade inválida no item ${i + 1}` }, 400);
+    }
+    const price = raw.price === undefined || raw.price === null || raw.price === '' ? undefined : Number(raw.price);
+    const discount = raw.discount === undefined || raw.discount === null || raw.discount === '' ? undefined : Number(raw.discount);
+    if (price !== undefined && (!Number.isFinite(price) || price < 0)) {
+      return c.json({ error: `Dados inválidos: preço inválido no item ${i + 1}` }, 400);
+    }
+    if (discount !== undefined && (!Number.isFinite(discount) || discount < 0)) {
+      return c.json({ error: `Dados inválidos: desconto inválido no item ${i + 1}` }, 400);
+    }
+    items.push({ productId, quantity, price, discount });
   }
-  
-  await c.env.DB.prepare(`
-    INSERT INTO sales (id, total, subtotal, discount, payment_method, customer_id, operator_id, register_id, request_id, request_hash, date, created_at, fiscal_status)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
-  `).bind(
-    id, data.total, data.subtotal, data.discount ?? 0, data.payment_method,
-    data.customer_id, c.get('user').id, data.register_id, data.request_id, data.request_hash, data.date ?? now, now
-  ).run();
-  
-  // Items
-  if (data.items?.length) {
-    const batch = data.items.map((item: any) => c.env.DB.prepare(`
-      INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price, discount, total, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).bind(crypto.randomUUID(), id, item.product_id, item.quantity, item.unit_price, item.discount ?? 0, item.total, now));
-    await c.env.DB.batch(batch);
+
+  const paymentMethod = String(body.paymentMethod ?? body.payment_method ?? '');
+  if (!PAYMENT_METHODS.includes(paymentMethod as any)) {
+    return c.json({ error: 'Dados inválidos: forma de pagamento inválida' }, 400);
   }
-  
-  // Payments (split)
-  if (data.payments?.length) {
-    const batch = data.payments.map((p: any) => c.env.DB.prepare(`
-      INSERT INTO sale_payments (id, sale_id, method, amount) VALUES (?, ?, ?, ?)
-    `).bind(crypto.randomUUID(), id, p.method, p.amount));
-    await c.env.DB.batch(batch);
+
+  let payments: Array<{ method: string; amount: number }> | undefined;
+  if (Array.isArray(body.payments) && body.payments.length > 0) {
+    payments = [];
+    for (let i = 0; i < body.payments.length; i++) {
+      const p: any = body.payments[i] ?? {};
+      const method = String(p.method ?? '');
+      const amount = Number(p.amount);
+      if (!PAYMENT_METHODS.includes(method as any) || !Number.isFinite(amount) || amount <= 0) {
+        return c.json({ error: `Dados inválidos: pagamento ${i + 1} inválido` }, 400);
+      }
+      payments.push({ method, amount: round2(amount) });
+    }
   }
-  
-  return c.json({ id }, 201);
+
+  const customerId = body.customerId ?? body.customer_id ?? null;
+  const customerIdValue = customerId ? String(customerId) : null;
+  const notes = body.notes === undefined || body.notes === null ? null : String(body.notes).slice(0, 500);
+  const requestId = body.requestId ?? body.request_id ?? null;
+  const requestIdValue = requestId ? String(requestId) : null;
+  const expectedRegister = body.registerId ?? body.register_id ?? null;
+  const expectedRegisterValue = expectedRegister ? String(expectedRegister) : null;
+
+  let globalDiscount: GlobalDiscount | undefined;
+  const rawDiscount = body.discount;
+  if (rawDiscount && typeof rawDiscount === 'object' && rawDiscount.value !== undefined && rawDiscount.value !== null && Number(rawDiscount.value) > 0) {
+    const type = String(rawDiscount.type ?? 'AMOUNT');
+    if (type !== 'AMOUNT' && type !== 'PERCENT') {
+      return c.json({ error: 'Dados inválidos: tipo de desconto global inválido' }, 400);
+    }
+    globalDiscount = { type, value: Number(rawDiscount.value) };
+  }
+
+  const requestHash = requestIdValue
+    ? await sha256Hex(JSON.stringify({
+        items,
+        customerId: customerIdValue,
+        paymentMethod,
+        payments: payments ?? null,
+        notes,
+        discount: globalDiscount ?? null,
+        expectedRegister: expectedRegisterValue,
+      }))
+    : null;
+
+  // ---- Idempotência (request_id por operador) ----
+  if (requestIdValue) {
+    const prior: any = await c.env.DB.prepare(
+      'SELECT request_hash, response_snapshot FROM sales WHERE operator_id = ? AND request_id = ?'
+    ).bind(operatorId, requestIdValue).first();
+    if (prior) {
+      if (prior.request_hash !== requestHash || !prior.response_snapshot) {
+        return c.json({ error: 'Identificador já utilizado em outra venda.' }, 409);
+      }
+      try {
+        return c.json({ ...JSON.parse(prior.response_snapshot), message: 'Venda registrada com sucesso' }, 201);
+      } catch {
+        return c.json({ error: 'Identificador já utilizado em outra venda.' }, 409);
+      }
+    }
+  }
+
+  // ---- Caixa aberto obrigatório ----
+  const openRegister: any = await c.env.DB.prepare(`
+    SELECT id FROM cash_registers
+    WHERE operator_id = ? AND status = 'OPEN'
+    ORDER BY opened_at DESC LIMIT 1
+  `).bind(operatorId).first();
+  if (!openRegister) {
+    return c.json({ error: 'Nenhum caixa aberto para registrar a venda' }, 400);
+  }
+  const registerId: string = openRegister.id;
+  if (expectedRegisterValue && expectedRegisterValue !== registerId) {
+    return c.json({ error: 'O caixa original da venda não está aberto.' }, 409);
+  }
+
+  // ---- Produtos + cálculo de preços ----
+  const productIds = items.map((item) => item.productId);
+  if (new Set(productIds).size !== productIds.length) {
+    return c.json({ error: 'Agrupe a quantidade de cada produto em um único item.' }, 400);
+  }
+
+  const placeholders = productIds.map(() => '?').join(',');
+  const productRows = await c.env.DB.prepare(
+    `SELECT id, code, name, stock, price FROM products WHERE id IN (${placeholders}) AND is_active = 1`
+  ).bind(...productIds).all();
+  const byId = new Map<string, StockedProduct & { code: string }>(
+    (productRows.results as any[]).map((p) => [p.id, {
+      id: p.id,
+      code: p.code,
+      name: p.name,
+      stock: Number(p.stock),
+      price: Number(p.price),
+    }])
+  );
+
+  try {
+    const { pricedItems, subtotal, totalDiscount, total } = priceSale(
+      items,
+      productIds.map((id) => byId.get(id)),
+      globalDiscount
+    );
+
+    const paymentList = payments && payments.length > 0
+      ? payments
+      : [{ method: paymentMethod, amount: total }];
+
+    const paidCents = paymentList.reduce((sum, p) => sum + Math.round(p.amount * 100), 0);
+    if (paidCents !== Math.round(total * 100)) {
+      return c.json({ error: 'A soma dos pagamentos difere do total da venda.' }, 400);
+    }
+
+    let customerName: string | null = null;
+    if (customerIdValue) {
+      const customer: any = await c.env.DB.prepare('SELECT name FROM customers WHERE id = ?')
+        .bind(customerIdValue).first();
+      customerName = customer?.name ?? null;
+    }
+    const operatorName = c.get('user').name;
+
+    const saleId = crypto.randomUUID();
+    const snapshotItems = pricedItems.map((priced) => {
+      const itemDiscount = priced.itemDiscount;
+      const lineTotal = round2(priced.itemTotal - itemDiscount);
+      return {
+        id: crypto.randomUUID(),
+        sale_id: saleId,
+        product_id: priced.product.id,
+        product_code: priced.product.code,
+        product_name: priced.product.name,
+        quantity: priced.item.quantity,
+        unit_price: priced.unitPrice,
+        discount: itemDiscount,
+        total: lineTotal,
+        created_at: now,
+      };
+    });
+
+    const snapshot = {
+      sale: {
+        id: saleId,
+        total,
+        subtotal,
+        discount: totalDiscount,
+        payment_method: paymentMethod,
+        customer_id: customerIdValue,
+        customer_name: customerName,
+        operator_id: operatorId,
+        operator_name: operatorName,
+        register_id: registerId,
+        request_id: requestIdValue,
+        request_hash: requestHash,
+        fiscal_status: 'PENDING',
+        is_cancelled: 0,
+        cancellation_reason: null,
+        notes,
+        date: now,
+        created_at: now,
+      },
+      items: snapshotItems,
+      payments: paymentList,
+    };
+
+    const statements: D1PreparedStatement[] = [
+      c.env.DB.prepare(`
+        INSERT INTO sales (
+          id, total, subtotal, discount, payment_method, customer_id, operator_id,
+          register_id, request_id, request_hash, response_snapshot, notes, date, created_at, fiscal_status, is_cancelled
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0)
+      `).bind(
+        saleId, total, subtotal, totalDiscount, paymentMethod, customerIdValue, operatorId,
+        registerId, requestIdValue, requestHash, JSON.stringify(snapshot), notes, now, now
+      ),
+    ];
+
+    for (const priced of pricedItems) {
+      const itemDiscount = priced.itemDiscount;
+      const lineTotal = round2(priced.itemTotal - itemDiscount);
+      statements.push(c.env.DB.prepare(`
+        INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price, discount, total, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(
+        crypto.randomUUID(), saleId, priced.product.id, priced.item.quantity,
+        priced.unitPrice, itemDiscount, lineTotal, now
+      ));
+      // O trigger trigger_kardex_stock_update aplica balance_after em products.stock
+      statements.push(c.env.DB.prepare(`
+        INSERT INTO kardex (id, product_id, type, quantity, balance_after, sale_id, register_id, description, operator_id, date, created_at)
+        SELECT ?, id, 'SALE', ?, stock - ?, ?, ?, ?, ?, ?, ?
+        FROM products WHERE id = ?
+      `).bind(
+        crypto.randomUUID(), priced.item.quantity, priced.item.quantity,
+        saleId, registerId, `Venda: ${saleId}`, operatorId, now, now, priced.product.id
+      ));
+    }
+
+    for (const pay of paymentList) {
+      statements.push(c.env.DB.prepare(
+        'INSERT INTO sale_payments (id, sale_id, method, amount) VALUES (?, ?, ?, ?)'
+      ).bind(crypto.randomUUID(), saleId, pay.method, pay.amount));
+      if (pay.method === 'CASH') {
+        statements.push(c.env.DB.prepare(`
+          INSERT INTO cash_transactions (id, register_id, type, amount, description, operator_id, reference_id, date, created_at)
+          VALUES (?, ?, 'SALE', ?, ?, ?, ?, ?, ?)
+        `).bind(
+          crypto.randomUUID(), registerId, pay.amount,
+          `Venda: ${saleId}`, operatorId, saleId, now, now
+        ));
+      }
+    }
+
+    await c.env.DB.batch(statements);
+
+    return c.json({ ...snapshot, message: 'Venda registrada com sucesso' }, 201);
+  } catch (error) {
+    if (error instanceof SalePricingError) {
+      return c.json({ error: error.message }, error.statusCode as 400 | 409);
+    }
+    console.error('Sale creation error:', error);
+    return c.json({ error: 'Erro ao registrar venda' }, 500);
+  }
 });
 
 api.get('/sales/:id', async (c) => {
   requirePermission(c, 'sales:read');
-  const sale: any = await c.env.DB.prepare('SELECT * FROM v_sales_detail WHERE id = ?')
-    .bind(c.req.param('id')).first();
+  const sale: any = await c.env.DB.prepare(`
+    SELECT s.*, c.name AS customer_name, c.email AS customer_email, u.name AS operator_name
+    FROM sales s
+    LEFT JOIN customers c ON c.id = s.customer_id
+    LEFT JOIN users u ON u.id = s.operator_id
+    WHERE s.id = ?
+  `).bind(c.req.param('id')).first();
   if (!sale) throw new HTTPException(404, { message: 'Venda não encontrada' });
 
   const items = await c.env.DB.prepare(`
-    SELECT si.*, p.name as product_name, p.code as product_code
+    SELECT si.*, p.name as product_name, p.code as product_code, p.unit
     FROM sale_items si
     LEFT JOIN products p ON si.product_id = p.id
     WHERE si.sale_id = ?
+    ORDER BY si.created_at
   `).bind(sale.id).all();
   const payments = await c.env.DB.prepare('SELECT * FROM sale_payments WHERE sale_id = ?')
     .bind(sale.id).all();
+  const transactions = await c.env.DB.prepare(`
+    SELECT type, amount, description, date FROM cash_transactions WHERE reference_id = ?
+  `).bind(sale.id).all();
 
-  return c.json({ ...sale, items: items.results, payments: payments.results });
+  return c.json({
+    ...sale,
+    items: items.results,
+    payments: payments.results,
+    transactions: transactions.results,
+  });
+});
+
+api.post('/sales/:id/cancel', async (c) => {
+  requirePermission(c, 'sales:cancel');
+  const saleId = c.req.param('id');
+  const body: any = await c.req.json().catch(() => ({}));
+  const reason = String(body.reason ?? '').trim();
+  if (reason.length < 5 || reason.length > 200) {
+    return c.json({ error: 'Informe o motivo do cancelamento (5 a 200 caracteres).' }, 400);
+  }
+
+  const sale: any = await c.env.DB.prepare(
+    'SELECT id, is_cancelled, register_id, fiscal_status FROM sales WHERE id = ?'
+  ).bind(saleId).first();
+  if (!sale) return c.json({ error: 'Venda não encontrada.' }, 404);
+  if (sale.is_cancelled) return c.json({ error: 'Venda já está cancelada.' }, 409);
+  if (['AUTHORIZED', 'OFFLINE'].includes(sale.fiscal_status)) {
+    return c.json({ error: 'Cancele o documento fiscal antes de estornar esta venda.' }, 409);
+  }
+
+  const register: any = sale.register_id
+    ? await c.env.DB.prepare("SELECT id FROM cash_registers WHERE id = ? AND status = 'OPEN'")
+        .bind(sale.register_id).first()
+    : null;
+  if (!register) {
+    return c.json({ error: 'O caixa da venda já foi fechado.' }, 409);
+  }
+
+  const items = await c.env.DB.prepare(
+    'SELECT product_id, quantity FROM sale_items WHERE sale_id = ? ORDER BY product_id'
+  ).bind(saleId).all();
+
+  const now = new Date().toISOString();
+  const statements: D1PreparedStatement[] = [
+    c.env.DB.prepare('UPDATE sales SET is_cancelled = 1, cancellation_reason = ? WHERE id = ?')
+      .bind(reason, saleId),
+  ];
+
+  for (const item of items.results as any[]) {
+    statements.push(c.env.DB.prepare(`
+      INSERT INTO kardex (id, product_id, type, quantity, balance_after, description, operator_id, date, created_at)
+      SELECT ?, id, 'ADJUSTMENT', ?, stock + ?, ?, ?, ?, ?
+      FROM products WHERE id = ?
+    `).bind(
+      crypto.randomUUID(), Number(item.quantity), Number(item.quantity),
+      `Cancelamento venda: ${saleId}`, c.get('user').id, now, now, item.product_id
+    ));
+  }
+
+  // O trigger de DELETE devolve o saldo do caixa
+  statements.push(c.env.DB.prepare('DELETE FROM cash_transactions WHERE reference_id = ?').bind(saleId));
+
+  try {
+    await c.env.DB.batch(statements);
+    return c.json({ message: 'Venda cancelada com sucesso' });
+  } catch (error) {
+    console.error('Sale cancel error:', error);
+    return c.json({ error: 'Erro ao cancelar venda' }, 500);
+  }
 });
 
 // ---- Customers ----
@@ -698,6 +1493,171 @@ api.patch('/customers/:id', async (c) => {
   values.push(new Date().toISOString());
   values.push(c.req.param('id'));
   await c.env.DB.prepare(`UPDATE customers SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
+  return c.json({ success: true });
+});
+
+// ---- Suppliers ----
+const SUPPLIER_TEXT_FIELDS = [
+  'name', 'email', 'phone', 'address', 'fantasy_name', 'postal_code', 'city',
+  'state', 'neighborhood', 'street_complement', 'street_number', 'reference_point', 'cellphone',
+] as const;
+const DOCUMENT_RE = /^(\d{11}|\d{14})$/;
+
+api.get('/suppliers', async (c) => {
+  requirePermission(c, 'products:read');
+  const { limit = '50', offset = '0', search, document, include_inactive } = c.req.query();
+
+  const where: string[] = [];
+  const params: (string | number)[] = [];
+
+  if (include_inactive !== '1') where.push('is_active = 1');
+  if (document !== undefined && document !== '') {
+    const doc = digitsOnly(document);
+    if (!DOCUMENT_RE.test(doc)) return c.json({ error: 'Informe CPF ou CNPJ válido.' }, 400);
+    where.push('document = ?');
+    params.push(doc);
+  }
+  if (search && search.trim()) {
+    const term = `%${search.trim()}%`;
+    where.push('(name LIKE ? OR fantasy_name LIKE ? OR document LIKE ? OR email LIKE ?)');
+    params.push(term, term, term, term);
+  }
+
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const safeLimit = Math.min(Math.max(parseInt(limit) || 50, 1), 200);
+  const safeOffset = Math.max(parseInt(offset) || 0, 0);
+
+  const rows = await c.env.DB.prepare(
+    `SELECT * FROM suppliers ${whereSql} ORDER BY name LIMIT ? OFFSET ?`
+  ).bind(...params, safeLimit, safeOffset).all();
+  const countRow: any = await c.env.DB.prepare(
+    `SELECT COUNT(*) AS total FROM suppliers ${whereSql}`
+  ).bind(...params).first();
+
+  return c.json({ results: rows.results, total: Number(countRow?.total ?? 0) });
+});
+
+api.get('/suppliers/:id', async (c) => {
+  requirePermission(c, 'products:read');
+  const supplier: any = await c.env.DB.prepare('SELECT * FROM suppliers WHERE id = ?')
+    .bind(c.req.param('id')).first();
+  if (!supplier) return c.json({ error: 'Fornecedor não encontrado' }, 404);
+  return c.json(supplier);
+});
+
+api.post('/suppliers', async (c) => {
+  requirePermission(c, 'products:create');
+  const data: any = await c.req.json().catch(() => ({}));
+  const name = String(data.name ?? '').trim();
+  const document = digitsOnly(data.document);
+  if (!name || name.length > 200 || !DOCUMENT_RE.test(document)) {
+    return c.json({ error: 'Confira o nome e o documento do fornecedor.' }, 400);
+  }
+
+  const existing: any = await c.env.DB.prepare('SELECT * FROM suppliers WHERE document = ?')
+    .bind(document).first();
+  const now = new Date().toISOString();
+  const userId = c.get('user').id;
+
+  if (existing) {
+    if (!existing.is_active) return c.json({ error: 'O fornecedor está inativo.' }, 409);
+    const fields: string[] = ['name = ?', 'updated_at = ?'];
+    const values: (string | number | null)[] = [name, now];
+    for (const key of SUPPLIER_TEXT_FIELDS) {
+      if (key === 'name') continue;
+      if (data[key] !== undefined && data[key] !== null && String(data[key]).trim() !== '') {
+        fields.push(`${key} = ?`);
+        const val = String(data[key]).trim();
+        values.push(key === 'state' ? val.toUpperCase().slice(0, 2) : val);
+      }
+    }
+    values.push(existing.id);
+    await c.env.DB.prepare(`UPDATE suppliers SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
+    const updated: any = await c.env.DB.prepare('SELECT * FROM suppliers WHERE id = ?').bind(existing.id).first();
+    return c.json(updated, 201);
+  }
+
+  const id = crypto.randomUUID();
+  const colValues: Record<string, string | number | null> = { id, name, document };
+  for (const key of SUPPLIER_TEXT_FIELDS) {
+    if (key === 'name') continue;
+    const raw = data[key];
+    if (raw === undefined || raw === null || String(raw).trim() === '') {
+      colValues[key] = null;
+      continue;
+    }
+    const val = String(raw).trim();
+    colValues[key] = key === 'state' ? val.toUpperCase().slice(0, 2) : val;
+  }
+  colValues.is_active = 1;
+  colValues.created_by = userId;
+  colValues.created_at = now;
+  colValues.updated_at = now;
+
+  const cols = Object.keys(colValues);
+  await c.env.DB.prepare(
+    `INSERT INTO suppliers (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`
+  ).bind(...cols.map((col) => colValues[col])).run();
+
+  const created: any = await c.env.DB.prepare('SELECT * FROM suppliers WHERE id = ?').bind(id).first();
+  return c.json(created, 201);
+});
+
+api.patch('/suppliers/:id', async (c) => {
+  requirePermission(c, 'products:update');
+  const id = c.req.param('id');
+  const data: any = await c.req.json().catch(() => ({}));
+  const existing: any = await c.env.DB.prepare('SELECT * FROM suppliers WHERE id = ?').bind(id).first();
+  if (!existing) return c.json({ error: 'Fornecedor não encontrado' }, 404);
+
+  const fields: string[] = [];
+  const values: (string | number | null)[] = [];
+
+  if (data.name !== undefined) {
+    const name = String(data.name).trim();
+    if (!name || name.length > 200) return c.json({ error: 'Confira o nome do fornecedor.' }, 400);
+    fields.push('name = ?'); values.push(name);
+  }
+  if (data.document !== undefined) {
+    const doc = digitsOnly(data.document);
+    if (!DOCUMENT_RE.test(doc)) return c.json({ error: 'Informe CPF ou CNPJ válido.' }, 400);
+    fields.push('document = ?'); values.push(doc);
+  }
+  for (const key of SUPPLIER_TEXT_FIELDS) {
+    if (key === 'name') continue;
+    if (data[key] !== undefined) {
+      const raw = data[key];
+      if (raw === null || String(raw).trim() === '') { fields.push(`${key} = ?`); values.push(null); }
+      else {
+        const val = String(raw).trim();
+        fields.push(`${key} = ?`);
+        values.push(key === 'state' ? val.toUpperCase().slice(0, 2) : val);
+      }
+    }
+  }
+  if (data.is_active !== undefined) { fields.push('is_active = ?'); values.push(data.is_active ? 1 : 0); }
+  if (fields.length === 0) return c.json(existing);
+
+  fields.push('updated_at = ?');
+  values.push(new Date().toISOString());
+  values.push(id);
+
+  try {
+    await c.env.DB.prepare(`UPDATE suppliers SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
+  } catch (error: any) {
+    if (String(error?.message ?? '').includes('UNIQUE')) {
+      return c.json({ error: 'Já existe um fornecedor com este documento.' }, 409);
+    }
+    throw error;
+  }
+  const updated: any = await c.env.DB.prepare('SELECT * FROM suppliers WHERE id = ?').bind(id).first();
+  return c.json(updated);
+});
+
+api.delete('/suppliers/:id', async (c) => {
+  requirePermission(c, 'products:delete');
+  await c.env.DB.prepare('UPDATE suppliers SET is_active = 0, updated_at = ? WHERE id = ?')
+    .bind(new Date().toISOString(), c.req.param('id')).run();
   return c.json({ success: true });
 });
 

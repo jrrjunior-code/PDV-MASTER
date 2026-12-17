@@ -1,4 +1,4 @@
-import { Outlet, NavLink, useNavigate } from 'react-router-dom';
+import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import {
   LayoutDashboard,
@@ -6,6 +6,8 @@ import {
   Tag,
   BookOpen,
   ShoppingCart,
+  Store,
+  Truck,
   Users,
   Receipt,
   CreditCard,
@@ -24,6 +26,7 @@ import { useToast } from './Toast';
 
 const navigation = [
   { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
+  { name: 'Frente de Caixa', href: '/pos', icon: Store },
   { name: 'Produtos', href: '/products', icon: Package },
   { name: 'Etiquetas', href: '/etiquetas', icon: Tag },
   { name: 'Kardex', href: '/kardex', icon: BookOpen, roles: ['ADMIN', 'MANAGER'] },
@@ -31,7 +34,8 @@ const navigation = [
   { name: 'Clientes', href: '/customers', icon: Users },
   { name: 'Caixa', href: '/cash-register', icon: Receipt },
   { name: 'Financeiro', href: '/financial', icon: CreditCard },
-  { name: 'Relatórios', href: '/reports', icon: FileText },
+  { name: 'Fornecedores', href: '/suppliers', icon: Truck, roles: ['ADMIN', 'MANAGER'] },
+  { name: 'Relatórios', href: '/reports', icon: FileText, roles: ['ADMIN', 'MANAGER'] },
   { name: 'Configurações', href: '/settings', icon: Settings },
   { name: 'Usuários', href: '/users', icon: UserCog, adminOnly: true },
 ];
@@ -39,6 +43,7 @@ const navigation = [
 export function Layout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const { toast } = useToast();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -55,6 +60,10 @@ export function Layout() {
     if (item.roles && !item.roles.includes(user?.role ?? '')) return false;
     return true;
   });
+
+  const activeItem = filteredNavigation.find(
+    (item) => location.pathname === item.href || location.pathname.startsWith(`${item.href}/`)
+  );
 
   return (
     <div className="min-h-screen bg-gray-50 flex">
@@ -116,7 +125,7 @@ export function Layout() {
 
               <div className="hidden sm:block">
                 <h1 className="text-lg font-semibold text-gray-900">
-                  {filteredNavigation.find((n) => n.href === window.location.pathname)?.name || 'PDV Master'}
+                  {activeItem?.name || 'PDV Master'}
                 </h1>
               </div>
             </div>

@@ -1,9 +1,11 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { api, apiHelpers } from '../../lib/api';
-import { Eye, ChevronLeft, ChevronRight, DollarSign, X, Filter } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { apiHelpers, Sale } from '../../lib/api';
+import { Eye, ChevronLeft, ChevronRight, DollarSign, X, Filter, Ban, Store, AlertTriangle } from 'lucide-react';
 import { format } from 'date-fns';
 import { useToast } from '../../components/Toast';
+import { useAuth } from '../../contexts/AuthContext';
 
 const paymentMethods = ['CASH', 'PIX', 'CARD', 'CREDIT', 'DEBIT'];
 const paymentLabels: Record<string, string> = {
@@ -14,23 +16,37 @@ const paymentLabels: Record<string, string> = {
   DEBIT: 'Débito',
 };
 
+const fiscalLabels: Record<string, string> = {
+  PENDING: 'Pendente',
+  AUTHORIZED: 'Autorizada',
+  REJECTED: 'Rejeitada',
+  OFFLINE: 'Offline',
+};
+
 const money = (v: number | null | undefined) =>
   Number(v ?? 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
 const dateTime = (v?: string | null) => {
-  if (!v) return '—';
+  if (!v) return '-';
   const d = new Date(v);
-  return Number.isNaN(d.getTime()) ? '—' : format(d, 'dd/MM/yyyy HH:mm');
+  return Number.isNaN(d.getTime()) ? '-' : format(d, 'dd/MM/yyyy HH:mm');
 };
 
 export function SalesPage() {
   const { toast } = useToast();
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
+  const canCancel = user?.role === 'ADMIN' || user?.role === 'MANAGER';
 
-  const [filters, setFilters] = useState({ date_from: '', date_to: '', payment_method: '' });
+  const [filters, setFilters] = useState({ date_from: '', date_to: '', payment_method: '', status: '' });
   const [page, setPage] = useState(1);
   const [pageSize] = useState(20);
   const [saleDetail, setSaleDetail] = useState<any>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const [cancelTarget, setCancelTarget] = useState<Sale | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelError, setCancelError] = useState('');
+  const [cancelling, setCancelling] = useState(false);
 
   const { data, isLoading } = useQuery({
     queryKey: ['sales', filters, page, pageSize],
@@ -41,6 +57,7 @@ export function SalesPage() {
         date_from: filters.date_from || undefined,
         date_to: filters.date_to || undefined,
         payment_method: filters.payment_method || undefined,
+        status: filters.status || undefined,
       }),
   });
 
@@ -49,35 +66,99 @@ export function SalesPage() {
 
   const handleViewDetail = async (saleId: string) => {
     setLoadingDetail(true);
+    setSaleDetail(null);
     try {
-      const response = await api.get(`/sales/${saleId}`);
+      const response = await apiHelpers.getSale(saleId);
       setSaleDetail(response.data);
-    } catch {
-      toast({ title: 'Erro', message: 'Falha ao carregar detalhes', type: 'error' });
+    } catch (error: any) {
+      toast({
+        title: 'Erro',
+        message: error?.response?.data?.error || 'Falha ao carregar detalhes',
+        type: 'error',
+      });
     } finally {
       setLoadingDetail(false);
     }
   };
 
+  const openCancelModal = (sale: Sale) => {
+    setCancelTarget(sale);
+    setCancelReason('');
+    setCancelError('');
+  };
+
+  const closeCancelModal = () => {
+    if (cancelling) return;
+    setCancelTarget(null);
+    setCancelReason('');
+    setCancelError('');
+  };
+
+  const handleCancelSale = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cancelTarget) return;
+    const reason = cancelReason.trim();
+    if (reason.length < 5 || reason.length > 200) {
+      setCancelError('Informe o motivo do cancelamento (5 a 200 caracteres).');
+      return;
+    }
+    setCancelling(true);
+    setCancelError('');
+    try {
+      await apiHelpers.cancelSale(cancelTarget.id, reason);
+      toast({
+        title: 'Venda cancelada',
+        message: 'Estoque e caixa foram estornados com sucesso.',
+        type: 'success',
+      });
+      queryClient.invalidateQueries({ queryKey: ['sales'] });
+      queryClient.invalidateQueries({ queryKey: ['reports-sales'] });
+      queryClient.invalidateQueries({ queryKey: ['reports-sales-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['products'] });
+      queryClient.invalidateQueries({ queryKey: ['pos-register'] });
+      if (saleDetail?.id === cancelTarget.id) {
+        setSaleDetail((prev: any) =>
+          prev ? { ...prev, is_cancelled: 1, cancellation_reason: reason } : prev
+        );
+      }
+      setCancelTarget(null);
+      setCancelReason('');
+    } catch (error: any) {
+      const message = error?.response?.data?.error || 'Falha ao cancelar a venda.';
+      setCancelError(message);
+      toast({ title: 'Cancelamento não realizado', message, type: 'error' });
+    } finally {
+      setCancelling(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
-          <DollarSign className="w-7 h-7 text-success-600" /> Vendas
-        </h1>
-        <p className="text-gray-500 mt-1">Histórico e gestão de vendas</p>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
+            <DollarSign className="w-7 h-7 text-success-600" /> Vendas
+          </h1>
+          <p className="text-gray-500 mt-1">Histórico e gestão de vendas</p>
+        </div>
+        <Link to="/pos" className="btn-primary self-start">
+          <Store className="w-4 h-4" /> Abrir Frente de Caixa
+        </Link>
       </div>
 
       <div className="card">
         <div className="card-body">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             <div>
               <label className="label">Data inicial</label>
               <input
                 type="date"
                 className="input"
                 value={filters.date_from}
-                onChange={(e) => { setFilters((p) => ({ ...p, date_from: e.target.value })); setPage(1); }}
+                onChange={(e) => {
+                  setFilters((p) => ({ ...p, date_from: e.target.value }));
+                  setPage(1);
+                }}
               />
             </div>
             <div>
@@ -86,7 +167,10 @@ export function SalesPage() {
                 type="date"
                 className="input"
                 value={filters.date_to}
-                onChange={(e) => { setFilters((p) => ({ ...p, date_to: e.target.value })); setPage(1); }}
+                onChange={(e) => {
+                  setFilters((p) => ({ ...p, date_to: e.target.value }));
+                  setPage(1);
+                }}
               />
             </div>
             <div>
@@ -94,7 +178,10 @@ export function SalesPage() {
               <select
                 className="input"
                 value={filters.payment_method}
-                onChange={(e) => { setFilters((p) => ({ ...p, payment_method: e.target.value })); setPage(1); }}
+                onChange={(e) => {
+                  setFilters((p) => ({ ...p, payment_method: e.target.value }));
+                  setPage(1);
+                }}
               >
                 <option value="">Todas</option>
                 {paymentMethods.map((m) => (
@@ -102,9 +189,27 @@ export function SalesPage() {
                 ))}
               </select>
             </div>
+            <div>
+              <label className="label">Situação</label>
+              <select
+                className="input"
+                value={filters.status}
+                onChange={(e) => {
+                  setFilters((p) => ({ ...p, status: e.target.value }));
+                  setPage(1);
+                }}
+              >
+                <option value="">Todas</option>
+                <option value="active">Finalizadas</option>
+                <option value="cancelled">Canceladas</option>
+              </select>
+            </div>
             <div className="flex items-end">
               <button
-                onClick={() => { setFilters({ date_from: '', date_to: '', payment_method: '' }); setPage(1); }}
+                onClick={() => {
+                  setFilters({ date_from: '', date_to: '', payment_method: '', status: '' });
+                  setPage(1);
+                }}
                 className="btn-secondary w-full justify-center"
                 disabled={!Object.values(filters).some((v) => v)}
               >
@@ -137,18 +242,19 @@ export function SalesPage() {
                       <th>Cliente</th>
                       <th>Operador</th>
                       <th>Pagamento</th>
-                      <th>Status</th>
+                      <th>Situação</th>
+                      <th>Fiscal</th>
                       <th className="text-right">Total</th>
-                      <th className="w-16">Ações</th>
+                      <th className="w-20">Ações</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {sales.map((sale: any) => (
-                      <tr key={sale.id}>
+                    {sales.map((sale) => (
+                      <tr key={sale.id} className={sale.is_cancelled ? 'bg-gray-50' : ''}>
                         <td className="font-mono text-xs">{String(sale.id).slice(0, 8)}</td>
                         <td>{dateTime(sale.date)}</td>
                         <td>{sale.customer_name || 'Consumidor Final'}</td>
-                        <td>{sale.operator_name || '—'}</td>
+                        <td>{sale.operator_name || '-'}</td>
                         <td>
                           <span className="badge badge-info">
                             {paymentLabels[sale.payment_method] || sale.payment_method}
@@ -159,15 +265,39 @@ export function SalesPage() {
                             {sale.is_cancelled ? 'Cancelada' : 'Finalizada'}
                           </span>
                         </td>
+                        <td>
+                          <span
+                            className={
+                              sale.fiscal_status === 'AUTHORIZED'
+                                ? 'badge badge-success'
+                                : sale.fiscal_status === 'REJECTED'
+                                  ? 'badge badge-danger'
+                                  : 'badge badge-warning'
+                            }
+                          >
+                            {fiscalLabels[sale.fiscal_status] || sale.fiscal_status || 'Pendente'}
+                          </span>
+                        </td>
                         <td className="text-right font-medium">{money(sale.total)}</td>
                         <td>
-                          <button
-                            onClick={() => handleViewDetail(sale.id)}
-                            className="p-1.5 rounded hover:bg-gray-100 text-gray-600"
-                            title="Ver detalhes"
-                          >
-                            <Eye className="w-4 h-4" />
-                          </button>
+                          <div className="flex items-center gap-1">
+                            <button
+                              onClick={() => handleViewDetail(sale.id)}
+                              className="p-1.5 rounded hover:bg-gray-100 text-gray-600"
+                              title="Ver detalhes"
+                            >
+                              <Eye className="w-4 h-4" />
+                            </button>
+                            {canCancel && !sale.is_cancelled && (
+                              <button
+                                onClick={() => openCancelModal(sale)}
+                                className="p-1.5 rounded hover:bg-danger-50 text-danger-600"
+                                title="Cancelar venda"
+                              >
+                                <Ban className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -176,12 +306,22 @@ export function SalesPage() {
               </div>
               {totalPages > 1 && (
                 <div className="px-4 py-3 border-t border-gray-200 flex items-center justify-between">
-                  <p className="text-sm text-gray-500">Página {page} de {totalPages}</p>
+                  <p className="text-sm text-gray-500">
+                    Página {page} de {totalPages} — {data?.data?.total ?? 0} venda(s)
+                  </p>
                   <div className="flex gap-2">
-                    <button onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page === 1} className="p-2 rounded hover:bg-gray-100 disabled:opacity-50">
+                    <button
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                      disabled={page === 1}
+                      className="p-2 rounded hover:bg-gray-100 disabled:opacity-50"
+                    >
                       <ChevronLeft className="w-4 h-4" />
                     </button>
-                    <button onClick={() => setPage((p) => Math.min(totalPages, p + 1))} disabled={page === totalPages} className="p-2 rounded hover:bg-gray-100 disabled:opacity-50">
+                    <button
+                      onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                      disabled={page === totalPages}
+                      className="p-2 rounded hover:bg-gray-100 disabled:opacity-50"
+                    >
                       <ChevronRight className="w-4 h-4" />
                     </button>
                   </div>
@@ -207,6 +347,18 @@ export function SalesPage() {
               </div>
             ) : (
               <div className="p-6 space-y-5">
+                {saleDetail.is_cancelled ? (
+                  <div className="flex items-start gap-2 bg-danger-50 border border-danger-200 text-danger-700 rounded-lg p-3 text-sm">
+                    <AlertTriangle className="w-5 h-5 flex-shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-medium">Venda cancelada</p>
+                      {saleDetail.cancellation_reason && (
+                        <p className="text-xs mt-0.5">Motivo: {saleDetail.cancellation_reason}</p>
+                      )}
+                    </div>
+                  </div>
+                ) : null}
+
                 <div className="grid grid-cols-2 gap-4 text-sm">
                   <div>
                     <p className="text-gray-500">Data</p>
@@ -218,13 +370,23 @@ export function SalesPage() {
                   </div>
                   <div>
                     <p className="text-gray-500">Operador</p>
-                    <p className="font-medium">{saleDetail.operator_name || '—'}</p>
+                    <p className="font-medium">{saleDetail.operator_name || '-'}</p>
                   </div>
                   <div>
                     <p className="text-gray-500">Pagamento</p>
                     <p className="font-medium">
                       {paymentLabels[saleDetail.payment_method] || saleDetail.payment_method}
                     </p>
+                  </div>
+                  <div>
+                    <p className="text-gray-500">Status fiscal</p>
+                    <p className="font-medium">
+                      {fiscalLabels[saleDetail.fiscal_status] || saleDetail.fiscal_status || 'Pendente'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-gray-500">Código</p>
+                    <p className="font-mono text-xs pt-1">{saleDetail.id}</p>
                   </div>
                 </div>
 
@@ -238,15 +400,24 @@ export function SalesPage() {
                             <th>Produto</th>
                             <th>Qtd.</th>
                             <th className="text-right">Preço</th>
+                            <th className="text-right">Desconto</th>
                             <th className="text-right">Total</th>
                           </tr>
                         </thead>
                         <tbody>
                           {saleDetail.items.map((item: any) => (
                             <tr key={item.id}>
-                              <td>{item.product_name || item.product_id}</td>
+                              <td>
+                                <p>{item.product_name || item.product_id}</p>
+                                {item.product_code && (
+                                  <p className="text-xs text-gray-500">{item.product_code}</p>
+                                )}
+                              </td>
                               <td>{item.quantity}</td>
                               <td className="text-right">{money(item.unit_price)}</td>
+                              <td className="text-right text-danger-600">
+                                {Number(item.discount ?? 0) > 0 ? `- ${money(item.discount)}` : '-'}
+                              </td>
                               <td className="text-right font-medium">{money(item.total)}</td>
                             </tr>
                           ))}
@@ -286,8 +457,72 @@ export function SalesPage() {
                     <span>{money(saleDetail.total)}</span>
                   </div>
                 </div>
+
+                {saleDetail.notes && (
+                  <div>
+                    <h3 className="font-semibold text-gray-900 mb-1">Observações</h3>
+                    <p className="text-sm text-gray-600">{saleDetail.notes}</p>
+                  </div>
+                )}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {cancelTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
+          <div className="bg-white rounded-xl shadow-xl w-full max-w-lg">
+            <div className="p-6 border-b border-gray-200 flex items-center justify-between">
+              <h2 className="text-lg font-semibold text-gray-900 flex items-center gap-2">
+                <Ban className="w-5 h-5 text-danger-600" /> Cancelar Venda
+              </h2>
+              <button onClick={closeCancelModal} className="p-2 rounded hover:bg-gray-100" disabled={cancelling}>
+                <X className="w-5 h-5 text-gray-500" />
+              </button>
+            </div>
+            <form onSubmit={handleCancelSale} className="p-6 space-y-4">
+              <div className="bg-danger-50 border border-danger-200 text-danger-700 rounded-lg p-3 text-sm space-y-1">
+                <p className="font-medium">
+                  Venda #{String(cancelTarget.id).slice(0, 8)} — {money(cancelTarget.total)}
+                </p>
+                <p className="text-xs">
+                  O cancelamento devolve os itens ao estoque (Kardex) e estorna o valor em dinheiro do caixa.
+                  Esta ação não pode ser desfeita.
+                </p>
+              </div>
+              <div>
+                <label className="label">Motivo do cancelamento *</label>
+                <textarea
+                  className={`input min-h-[90px] resize-y ${cancelError ? 'border-danger-500' : ''}`}
+                  value={cancelReason}
+                  onChange={(e) => {
+                    setCancelReason(e.target.value);
+                    setCancelError('');
+                  }}
+                  maxLength={200}
+                  placeholder="Informe o motivo (mínimo 5 caracteres)..."
+                  autoFocus
+                  disabled={cancelling}
+                />
+                <div className="flex justify-between mt-1">
+                  {cancelError ? (
+                    <p className="text-sm text-danger-600">{cancelError}</p>
+                  ) : (
+                    <span />
+                  )}
+                  <span className="text-xs text-gray-500">{cancelReason.length}/200</span>
+                </div>
+              </div>
+              <div className="flex justify-end gap-3 pt-2">
+                <button type="button" onClick={closeCancelModal} className="btn-secondary" disabled={cancelling}>
+                  Voltar
+                </button>
+                <button type="submit" className="btn-danger" disabled={cancelling}>
+                  {cancelling ? 'Cancelando...' : 'Confirmar cancelamento'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

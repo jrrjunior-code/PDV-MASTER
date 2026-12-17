@@ -122,8 +122,33 @@ export interface Sale {
   date: string;
   fiscal_status: string;
   is_cancelled: number;
+  cancellation_reason?: string;
+  access_key?: string;
+  notes?: string;
+  item_count?: number;
   operator_name?: string;
   customer_name?: string;
+}
+
+export interface Supplier {
+  id: string;
+  name: string;
+  fantasy_name?: string;
+  document: string;
+  email?: string;
+  phone?: string;
+  cellphone?: string;
+  address?: string;
+  postal_code?: string;
+  city?: string;
+  state?: string;
+  neighborhood?: string;
+  street_complement?: string;
+  street_number?: string;
+  reference_point?: string;
+  is_active: number;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface CashRegister {
@@ -236,12 +261,36 @@ export const apiHelpers = {
   stockAdjustment: (id: string, data: { new_stock: number; description: string }) =>
     api.post(`/products/${id}/stock/adjustment`, data),
 
-  listSales: (params?: { limit?: number; offset?: number; date_from?: string; date_to?: string; operator_id?: string; customer_id?: string; payment_method?: string }) =>
+  listSales: (params?: { limit?: number; offset?: number; date_from?: string; date_to?: string; operator_id?: string; customer_id?: string; payment_method?: string; status?: string }) =>
     api.get<{ results: Sale[]; total: number }>('/sales', { params }),
   createSale: (data: unknown) => api.post('/sales', data),
+  getSale: (id: string) => api.get<any>(`/sales/${id}`),
+  cancelSale: (id: string, reason: string) => api.post(`/sales/${id}/cancel`, { reason }),
+  salesAnalytics: (params?: { startDate?: string; endDate?: string; date_from?: string; date_to?: string }) =>
+    api.get<any>('/sales/analytics/summary', { params }),
+  dailySummary: () => api.get<any>('/sales/daily/summary'),
+  emitNfce: (saleId: string) => api.post<any>(`/fiscal/emitir-nfce/${saleId}`),
 
   listCustomers: (params?: { limit?: number; offset?: number; search?: string }) =>
     api.get<{ results: Customer[]; total: number }>('/customers', { params }),
+
+  listSuppliers: (params?: { limit?: number; offset?: number; search?: string; document?: string; include_inactive?: string }) =>
+    api.get<{ results: Supplier[]; total: number }>('/suppliers', { params }),
+  getSupplier: (id: string) => api.get<Supplier>(`/suppliers/${id}`),
+  createSupplier: (data: Partial<Supplier>) => api.post<Supplier>('/suppliers', data),
+  updateSupplier: (id: string, data: Partial<Supplier>) => api.patch<Supplier>(`/suppliers/${id}`, data),
+  deleteSupplier: (id: string) => api.delete(`/suppliers/${id}`),
+
+  importProducts: (products: any[]) => api.post<{ imported: number }>('/products/import', { products }),
+  invoiceEntry: (data: any) => api.post<{ imported: number }>('/products/invoice-entry', data),
+
+  uploadFile: (file: File) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    return api.post<{ message: string; filename: string; path: string; url: string }>('/uploads', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
 
   openRegister: (opening_balance: number, description?: string) =>
     api.post<{ register_id: string; transaction_id: string }>('/cash-register/open', { opening_balance, description }),

@@ -6,11 +6,13 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ToastProvider } from './components/Toast';
 import { LoginPage } from './pages/auth/LoginPage';
 import { DashboardPage } from './pages/dashboard/DashboardPage';
+import { PosPage } from './pages/pos/PosPage';
 import { ProductsPage } from './pages/products/ProductsPage';
 import { LabelsPage } from './pages/products/LabelsPage';
 import { KardexPage } from './pages/products/KardexPage';
 import { SalesPage } from './pages/sales/SalesPage';
 import { CustomersPage } from './pages/customers/CustomersPage';
+import { SuppliersPage } from './pages/suppliers/SuppliersPage';
 import { CashRegisterPage } from './pages/cash/CashRegisterPage';
 import { FinancialPage } from './pages/financial/FinancialPage';
 import { ReportsPage } from './pages/reports/ReportsPage';
@@ -57,11 +59,13 @@ function App() {
               <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
                 <Route path="/" element={<Navigate to="/dashboard" replace />} />
                 <Route path="dashboard" element={<DashboardPage />} />
+                <Route path="pos" element={<PosPage />} />
                 <Route path="products" element={<ProductsPage />} />
                 <Route path="etiquetas" element={<LabelsPage />} />
                 <Route path="kardex" element={<KardexPage />} />
                 <Route path="sales" element={<SalesPage />} />
                 <Route path="customers" element={<CustomersPage />} />
+                <Route path="suppliers" element={<SuppliersPage />} />
                 <Route path="cash-register" element={<CashRegisterPage />} />
                 <Route path="financial" element={<FinancialPage />} />
                 <Route path="reports" element={<ReportsPage />} />
