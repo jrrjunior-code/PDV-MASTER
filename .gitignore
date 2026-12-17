@@ -62,3 +62,6 @@ coverage/
 !.env.supabase.example
 android/.signing/
 worker/.wrangler/
+.wrangler/
+.dev.vars
+.dev.vars.*
