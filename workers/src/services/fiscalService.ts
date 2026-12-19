@@ -23,6 +23,7 @@ export interface FiscalEnv {
     ACBR_PORT?: string | number;
     NFC_E_CSC_ID?: string;
     NFC_E_CSC_TOKEN?: string;
+    tenantId?: string;
 }
 
 export interface SaleData {
@@ -169,11 +170,13 @@ export class FiscalService {
     private acbr: ACBrService;
     private db: D1Database;
     private env: FiscalEnv;
+    private tenantId: string;
 
     constructor(env: FiscalEnv) {
         this.env = env;
         this.db = env.DB;
-        this.acbr = new ACBrService(env);
+        this.tenantId = env.tenantId ?? 'tenant-default-001';
+        this.acbr = new ACBrService({ ...env, tenantId: this.tenantId });
     }
 
     // ============================================================
@@ -976,8 +979,8 @@ export class FiscalService {
      */
     async loadSaleEmissionData(saleId: string, saleRow?: any): Promise<{ sale: SaleData; company: CompanyData; config: FiscalConfig }> {
         const row: any = saleRow ?? await this.db
-            .prepare('SELECT * FROM sales WHERE id = ?')
-            .bind(saleId)
+            .prepare('SELECT * FROM sales WHERE id = ? AND tenant_id = ?')
+            .bind(saleId, this.tenantId)
             .first();
         if (!row) throw new Error('Venda não encontrada');
 
@@ -989,8 +992,8 @@ export class FiscalService {
                    p.unit AS product_unit, p.barcode AS product_barcode
             FROM sale_items si
             JOIN products p ON si.product_id = p.id
-            WHERE si.sale_id = ?
-        `).bind(saleId).all();
+            WHERE si.sale_id = ? AND si.tenant_id = ?
+        `).bind(saleId, this.tenantId).all();
 
         const items: SaleItem[] = (itemsResult.results as any[]).map((r) => ({
             id: r.id,
@@ -1022,8 +1025,8 @@ export class FiscalService {
         let customer: CustomerData | undefined;
         if (row.customer_id) {
             const c: any = await this.db
-                .prepare('SELECT * FROM customers WHERE id = ?')
-                .bind(row.customer_id)
+                .prepare('SELECT * FROM customers WHERE id = ? AND tenant_id = ?')
+                .bind(row.customer_id, this.tenantId)
                 .first();
             if (c) {
                 customer = {
@@ -1038,10 +1041,12 @@ export class FiscalService {
         }
 
         const companySetting: any = await this.db
-            .prepare("SELECT value FROM settings WHERE key = 'company'")
+            .prepare("SELECT value FROM settings WHERE key = 'company' AND tenant_id = ?")
+            .bind(this.tenantId)
             .first();
         const fiscalSetting: any = await this.db
-            .prepare("SELECT value FROM settings WHERE key = 'fiscal'")
+            .prepare("SELECT value FROM settings WHERE key = 'fiscal' AND tenant_id = ?")
+            .bind(this.tenantId)
             .first();
         if (!companySetting || !fiscalSetting) {
             throw new Error('Configurações de empresa ou fiscal não encontradas');
@@ -1124,8 +1129,8 @@ export class FiscalService {
      */
     async emitSaleNFCe(saleId: string): Promise<NFeResult> {
         const row: any = await this.db
-            .prepare('SELECT id, fiscal_status, is_cancelled, access_key FROM sales WHERE id = ?')
-            .bind(saleId)
+            .prepare('SELECT id, fiscal_status, is_cancelled, access_key FROM sales WHERE id = ? AND tenant_id = ?')
+            .bind(saleId, this.tenantId)
             .first();
 
         if (!row) {
@@ -1167,8 +1172,8 @@ export class FiscalService {
 
         // Claim atômico: só um emissor avança de PENDING/REJECTED para OFFLINE.
         const claim = await this.db
-            .prepare("UPDATE sales SET fiscal_status = 'OFFLINE' WHERE id = ? AND is_cancelled = 0 AND fiscal_status = ?")
-            .bind(saleId, row.fiscal_status)
+            .prepare("UPDATE sales SET fiscal_status = 'OFFLINE' WHERE id = ? AND tenant_id = ? AND is_cancelled = 0 AND fiscal_status = ?")
+            .bind(saleId, this.tenantId, row.fiscal_status)
             .run();
         if ((claim.meta.changes ?? 0) === 0) {
             return { success: false, message: 'Venda indisponível para emissão.', httpStatus: 409 };
@@ -1215,8 +1220,8 @@ export class FiscalService {
             console.error('[FISCAL] Emissão não autorizada:', message);
             if (parsed.rejected) {
                 await this.db
-                    .prepare("UPDATE sales SET fiscal_status = 'REJECTED' WHERE id = ?")
-                    .bind(sale.id)
+                    .prepare("UPDATE sales SET fiscal_status = 'REJECTED' WHERE id = ? AND tenant_id = ?")
+                    .bind(sale.id, this.tenantId)
                     .run();
                 return { success: false, message };
             }
@@ -1225,8 +1230,8 @@ export class FiscalService {
 
         // Persistência atômica: registro fiscal + status/chave na venda.
         await this.db.batch([
-            this.buildNFeRecordStmt(sale.id, data),
-            this.buildUpdateSaleStmt(sale.id, data),
+            this.buildNFeRecordStmt(sale.id, data, this.tenantId),
+            this.buildUpdateSaleStmt(sale.id, data, this.tenantId),
         ]);
 
         // Adiciona informações de transição no retorno
@@ -1265,15 +1270,16 @@ export class FiscalService {
         };
     }
 
-    private buildNFeRecordStmt(saleId: string, data: NFeData): D1PreparedStatement {
+    private buildNFeRecordStmt(saleId: string, data: NFeData, tenantId: string): D1PreparedStatement {
         const sql = `
-            INSERT INTO nfe_records (id, sale_id, chave_acesso, numero, serie, protocolo, dh_recbto, xml_path, qr_code, status, created_at, transition_year, transition_phase)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'AUTHORIZED', datetime('now'), ?, ?)
+            INSERT INTO nfe_records (id, tenant_id, sale_id, chave_acesso, numero, serie, protocolo, dh_recbto, xml_path, qr_code, status, created_at, transition_year, transition_phase)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AUTHORIZED', datetime('now'), ?, ?)
         `;
         const transitionYear = new Date().getFullYear();
         const phase = FiscalService.TRANSITION_PHASES[transitionYear] || 'TEST';
         return this.db.prepare(sql).bind(
             crypto.randomUUID(),
+            tenantId,
             saleId,
             data.chaveAcesso,
             data.numeroNFe,
@@ -1287,15 +1293,15 @@ export class FiscalService {
         );
     }
 
-    private buildUpdateSaleStmt(saleId: string, data: NFeData): D1PreparedStatement {
+    private buildUpdateSaleStmt(saleId: string, data: NFeData, tenantId: string): D1PreparedStatement {
         return this.db.prepare(`
             UPDATE sales SET
                 fiscal_status = 'AUTHORIZED',
                 access_key = ?,
                 fiscal_protocol = ?,
                 fiscal_xml_path = ?
-             WHERE id = ?
-        `).bind(data.chaveAcesso, data.protocolo, data.xmlPath, saleId);
+             WHERE id = ? AND tenant_id = ?
+        `).bind(data.chaveAcesso, data.protocolo, data.xmlPath, saleId, tenantId);
     }
 
     // ============================================================
@@ -1308,15 +1314,15 @@ export class FiscalService {
 
     async getNFCeByChave(chave: string): Promise<any> {
         return this.db
-            .prepare('SELECT * FROM nfe_records WHERE chave_acesso = ?')
-            .bind(chave)
+            .prepare('SELECT * FROM nfe_records WHERE chave_acesso = ? AND tenant_id = ?')
+            .bind(chave, this.tenantId)
             .first();
     }
 
     async getNFCeBySale(saleId: string): Promise<any> {
         return this.db
-            .prepare('SELECT * FROM nfe_records WHERE sale_id = ? ORDER BY created_at DESC LIMIT 1')
-            .bind(saleId)
+            .prepare('SELECT * FROM nfe_records WHERE sale_id = ? AND tenant_id = ? ORDER BY created_at DESC LIMIT 1')
+            .bind(saleId, this.tenantId)
             .first();
     }
 
@@ -1324,8 +1330,8 @@ export class FiscalService {
         const response = await this.acbr.sendCommand(`NFE.CancelarNFe("${chave}", "${justificativa}", 1, "1")`);
         if (response.toUpperCase().includes('OK')) {
             await this.db
-                .prepare('UPDATE nfe_records SET status = ? WHERE chave_acesso = ?')
-                .bind('CANCELLED', chave)
+                .prepare('UPDATE nfe_records SET status = ? WHERE chave_acesso = ? AND tenant_id = ?')
+                .bind('CANCELLED', chave, this.tenantId)
                 .run();
             return {
                 success: true,

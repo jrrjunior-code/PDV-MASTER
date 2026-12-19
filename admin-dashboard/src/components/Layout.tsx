@@ -14,6 +14,7 @@ import {
   FileText,
   Settings,
   UserCog,
+  Building2,
   LogOut,
   KeyRound,
   Menu,
@@ -41,6 +42,7 @@ const navigation = [
   { name: 'Relatórios', href: '/reports', icon: FileText, roles: STAFF_ROLES },
   { name: 'Configurações', href: '/settings', icon: Settings, roles: STAFF_ROLES },
   { name: 'Usuários', href: '/users', icon: UserCog, adminOnly: true },
+  { name: 'Lojas (Tenants)', href: '/tenants', icon: Building2, superAdminOnly: true },
 ];
 
 export function Layout() {
@@ -59,6 +61,7 @@ export function Layout() {
   };
 
   const filteredNavigation = navigation.filter((item) => {
+    if (item.superAdminOnly && !(user?.is_global && user?.role === 'SUPER_ADMIN')) return false;
     if (item.adminOnly && user?.role !== 'ADMIN') return false;
     if (item.roles && !item.roles.includes(user?.role ?? '')) return false;
     return true;
@@ -108,7 +111,7 @@ export function Layout() {
               </div>
               <div className="flex-1 min-w-0">
                 <p className="text-sm font-medium text-gray-900 truncate">{user?.name}</p>
-                <p className="text-xs text-gray-500 capitalize">{user?.role?.toLowerCase()}</p>
+                <p className="text-xs text-gray-500 capitalize">{user?.role === 'SUPER_ADMIN' ? 'Super Admin' : user?.role?.toLowerCase()}</p>
               </div>
             </div>
           </div>

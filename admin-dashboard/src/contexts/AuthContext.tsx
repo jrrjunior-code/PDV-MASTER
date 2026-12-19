@@ -5,10 +5,12 @@ interface User {
   id: string;
   name: string;
   email: string;
-  role: 'ADMIN' | 'MANAGER' | 'CASHIER';
+  role: 'SUPER_ADMIN' | 'ADMIN' | 'MANAGER' | 'CASHIER';
   is_active: boolean;
   must_change_password: boolean;
   token_version: number;
+  is_global?: boolean;
+  tenant_id?: string | null;
 }
 
 interface AuthContextType {

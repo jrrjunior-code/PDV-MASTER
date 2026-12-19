@@ -19,6 +19,7 @@ import { FinancialPage } from './pages/financial/FinancialPage';
 import { ReportsPage } from './pages/reports/ReportsPage';
 import { SettingsPage } from './pages/settings/SettingsPage';
 import { UsersPage } from './pages/users/UsersPage';
+import { TenantsPage } from './pages/tenants/TenantsPage';
 import './index.css';
 
 const queryClient = new QueryClient({
@@ -67,6 +68,14 @@ function StaffRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+function SuperAdminRoute({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
+  if (!user?.is_global || user.role !== 'SUPER_ADMIN') {
+    return <Navigate to="/dashboard" replace />;
+  }
+  return <>{children}</>;
+}
+
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
@@ -91,6 +100,7 @@ function App() {
                 <Route path="reports" element={<StaffRoute><ReportsPage /></StaffRoute>} />
                 <Route path="settings" element={<StaffRoute><SettingsPage /></StaffRoute>} />
                 <Route path="users" element={<StaffRoute><UsersPage /></StaffRoute>} />
+                <Route path="tenants" element={<SuperAdminRoute><TenantsPage /></SuperAdminRoute>} />
               </Route>
               <Route path="*" element={<RoleHome />} />
             </Routes>

@@ -41,6 +41,8 @@ export interface AuthUser {
   is_active: boolean;
   must_change_password: boolean;
   token_version: number;
+  is_global?: boolean;  // True if user is from global_users table
+  tenant_id?: string | null;  // Tenant of a tenant user (users table)
 }
 
 export interface AuthContext {
@@ -154,11 +156,20 @@ export const authMiddleware = createMiddleware<{ Bindings: Env; Variables: AuthC
       return c.json({ error: 'Token inválido' }, 401);
     }
 
-    // 2. Busca usuário no D1
-    const user = await c.env.DB.prepare(`
-      SELECT id, name, email, role, is_active, must_change_password, token_version
+    // 2. Busca usuário no D1 (tenta users primeiro, depois global_users)
+    let user = await c.env.DB.prepare(`
+      SELECT id, name, email, role, is_active, must_change_password, token_version, tenant_id, 0 as is_global
       FROM users WHERE id = ?
     `).bind(payload.sub).first<AuthUser>();
+
+    let isGlobal = false;
+    if (!user) {
+      user = await c.env.DB.prepare(`
+        SELECT id, name, email, role, is_active, must_change_password, token_version, 1 as is_global
+        FROM global_users WHERE id = ?
+      `).bind(payload.sub).first<AuthUser>();
+      isGlobal = true;
+    }
 
     if (!user) {
       return c.json({ error: 'Usuário não encontrado' }, 401);
@@ -174,8 +185,9 @@ export const authMiddleware = createMiddleware<{ Bindings: Env; Variables: AuthC
     }
 
     // 4. Bloqueia troca de senha pendente (exceto ações de senha/sessão)
+    // Usuários globais não têm must_change_password obrigatório
     const isPasswordAction = /\/auth\/(change-password|logout|me)\/?$/.test(c.req.path);
-    if (user.must_change_password && !isPasswordAction) {
+    if (!isGlobal && user.must_change_password && !isPasswordAction) {
       return c.json(
         { error: 'Troque a senha inicial antes de continuar.', code: 'PASSWORD_CHANGE_REQUIRED' },
         403
@@ -183,8 +195,10 @@ export const authMiddleware = createMiddleware<{ Bindings: Env; Variables: AuthC
     }
 
     // 5. Anexa ao context
-    c.set('user', user);
-    c.set('permissions', ROLE_PERMISSIONS[user.role] ?? []);
+    c.set('user', { ...user, is_global: isGlobal });
+    // SUPER_ADMIN (global) não está em ROLE_PERMISSIONS: concede as permissões de ADMIN
+    const rolePermissions = ROLE_PERMISSIONS[user.role] ?? (isGlobal ? ROLE_PERMISSIONS.ADMIN : []);
+    c.set('permissions', rolePermissions);
 
     await next();
   }
@@ -360,10 +374,17 @@ export async function refreshAccessToken(
 
     if (payload.type !== 'refresh') return null;
 
-    const user = await env.DB.prepare(`
-      SELECT id, name, email, role, is_active, must_change_password, token_version
+    let user = await env.DB.prepare(`
+      SELECT id, name, email, role, is_active, must_change_password, token_version, 0 as is_global
       FROM users WHERE id = ?
     `).bind(payload.sub).first<AuthUser>();
+
+    if (!user) {
+      user = await env.DB.prepare(`
+        SELECT id, name, email, role, is_active, must_change_password, token_version, 1 as is_global
+        FROM global_users WHERE id = ?
+      `).bind(payload.sub).first<AuthUser>();
+    }
 
     if (!user || !user.is_active || user.token_version !== payload.token_version) {
       return null;
@@ -382,6 +403,10 @@ export async function refreshAccessToken(
 export async function invalidateUserTokens(userId: string, db: D1Database): Promise<void> {
   await db.prepare(`
     UPDATE users SET token_version = token_version + 1, updated_at = datetime('now')
+    WHERE id = ?
+  `).bind(userId).run();
+  await db.prepare(`
+    UPDATE global_users SET token_version = token_version + 1, updated_at = datetime('now')
     WHERE id = ?
   `).bind(userId).run();
 }

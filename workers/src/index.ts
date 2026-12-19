@@ -17,6 +17,7 @@ import { prettyJSON } from 'hono/pretty-json';
 import { HTTPException } from 'hono/http-exception';
 import { verify } from 'hono/jwt';
 import { authMiddleware, requirePermission, requireAnyPermission, requireRole, generateTokens, refreshAccessToken, invalidateUserTokens, AuthContext, AuthUser } from './middleware/auth';
+import { tenantMiddleware, getTenantId, AppMultiTenantContext } from './middleware/tenant';
 import { InventoryService } from './services/inventory';
 import { CashRegisterService } from './services/cashRegister';
 import { hashPassword, verifyPassword } from './services/auth';
@@ -198,7 +199,8 @@ async function clearLoginFailures(env: Env, ip: string): Promise<void> {
 
 interface Env {
   // D1
-  DB: D1Database;
+  DB: D1Database;           // Tenant data database (with tenant_id)
+  MASTER_DB: D1Database;    // Master database (tenants, global_users, etc.)
 
   // R2
   ASSETS_BUCKET: R2Bucket;
@@ -225,7 +227,7 @@ interface Env {
 }
 
 // Estende Hono com nossas variáveis de context
-type AppContext = AuthContext & {
+type AppContext = AuthContext & AppMultiTenantContext & {
   inventory: InventoryService;
   cashRegister: CashRegisterService;
 };
@@ -265,12 +267,14 @@ app.use('*', async (c, next) => {
   headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
 });
 
-// Injeta services no context
-app.use('*', async (c, next) => {
-  c.set('inventory', new InventoryService(c.env.DB));
-  c.set('cashRegister', new CashRegisterService(c.env.DB));
+// Injeta services no context já com o tenant_id resolvido.
+// IMPORTANTE: deve ser registrado DEPOIS do tenantMiddleware em cada sub-app autenticado.
+const injectTenantServices = async (c: any, next: any) => {
+  const tenantId = c.get('tenantId') || c.get('user')?.tenant_id || 'tenant-default-001';
+  c.set('inventory', new InventoryService(c.env.DB, tenantId));
+  c.set('cashRegister', new CashRegisterService(c.env.DB, tenantId));
   await next();
-});
+};
 
 // Health check (sem auth)
 app.get('/health', (c) => c.json({
@@ -333,16 +337,19 @@ publicRoutes.get('/products/search', async (c) => {
   const q = c.req.query('q')?.trim();
   if (!q || q.length < 2) return c.json({ results: [] });
 
+  // Rota pública legada (sem auth): escopo estrito no tenant padrão.
+  const tenantId = 'tenant-default-001';
+
   // Busca FTS5
   const results = await c.env.DB.prepare(`
     SELECT p.id, p.code, p.name, p.price, p.stock, p.unit, p.image_url,
            snippet(products_fts, 1, '<mark>', '</mark>', '...', 32) as snippet
     FROM products_fts
     JOIN products p ON products_fts.rowid = p.rowid
-    WHERE products_fts MATCH ? AND p.is_active = 1
+    WHERE products_fts MATCH ? AND p.is_active = 1 AND p.tenant_id = ?
     ORDER BY rank
     LIMIT 20
-  `).bind(q).all();
+  `).bind(q, tenantId).all();
 
   return c.json({ results: results.results });
 });
@@ -364,6 +371,8 @@ function normalizeUser(row: any) {
     is_active: Boolean(row.is_active),
     must_change_password: Boolean(row.must_change_password),
     token_version: Number(row.token_version ?? 0),
+    is_global: Boolean(row.is_global),
+    tenant_id: row.tenant_id ?? null,
   };
 }
 
@@ -386,9 +395,18 @@ authPublic.post('/login', async (c) => {
     return c.json({ error: 'E-mail e senha são obrigatórios' }, 400);
   }
 
-  const row: any = await c.env.DB.prepare(
-    'SELECT id, name, email, password_hash, role, is_active, must_change_password, token_version FROM users WHERE lower(email) = ?'
+  // Tenta users primeiro
+  let row: any = await c.env.DB.prepare(
+    'SELECT id, name, email, password_hash, role, is_active, must_change_password, token_version, 0 as is_global FROM users WHERE lower(email) = ?'
   ).bind(email).first();
+
+  let isGlobal = false;
+  if (!row) {
+    row = await c.env.DB.prepare(
+      'SELECT id, name, email, password_hash, role, is_active, must_change_password, token_version, 1 as is_global FROM global_users WHERE lower(email) = ?'
+    ).bind(email).first();
+    isGlobal = !!row;
+  }
 
   const ok = row ? await verifyPassword(password, row.password_hash) : false;
   if (!row || !ok) {
@@ -401,7 +419,7 @@ authPublic.post('/login', async (c) => {
 
   await clearLoginFailures(c.env, ip);
 
-  const user: AuthUser = normalizeUser(row) as AuthUser;
+  const user: AuthUser = { ...normalizeUser(row), is_global: isGlobal };
   const tokens = await generateTokens(user, c.env);
   return c.json({ ...tokens, user });
 });
@@ -425,8 +443,12 @@ authPublic.get('/validate', async (c) => {
     const payload = await verify(token, c.env.JWT_SECRET, {
       alg: 'HS256', iss: c.env.JWT_ISSUER, aud: c.env.JWT_AUDIENCE
     }) as JWTPayload;
-    const user = await c.env.DB.prepare('SELECT id, is_active, token_version FROM users WHERE id = ?')
+    let user = await c.env.DB.prepare('SELECT id, is_active, token_version FROM users WHERE id = ?')
       .bind(payload.sub).first();
+    if (!user) {
+      user = await c.env.DB.prepare('SELECT id, is_active, token_version FROM global_users WHERE id = ?')
+        .bind(payload.sub).first();
+    }
     if (!user || !user.is_active || user.token_version !== payload.token_version) {
       return c.json({ valid: false }, 401);
     }
@@ -460,6 +482,10 @@ app.route('/api/auth', authPublic);
 const api = new Hono<{ Bindings: Env; Variables: AppContext }>();
 api.use('*', authMiddleware);
 
+// Multi-tenant middleware (resolve tenant do usuário autenticado)
+api.use('*', tenantMiddleware);
+api.use('*', injectTenantServices);
+
 // Auditoria de mutações autenticadas (fire-and-forget em audit_logs)
 const AUDIT_MUTATION_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 api.use('*', async (c, next) => {
@@ -480,8 +506,8 @@ api.use('*', async (c, next) => {
   const details = JSON.stringify({ path, method, status: c.res.status, durationMs });
 
   const logPromise = c.env.DB.prepare(`
-    INSERT INTO audit_logs (id, user_id, user_role, action, resource_type, resource_id, details, ip_address, user_agent, timestamp, severity)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'INFO')
+    INSERT INTO audit_logs (id, user_id, user_role, action, resource_type, resource_id, details, ip_address, user_agent, timestamp, severity, tenant_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'INFO', ?)
   `).bind(
     crypto.randomUUID(),
     user.id,
@@ -492,7 +518,8 @@ api.use('*', async (c, next) => {
     details,
     ip,
     userAgent,
-    new Date().toISOString()
+    new Date().toISOString(),
+    c.get('tenantId') ?? null
   ).run().catch((error: unknown) => {
     console.error('Falha ao persistir audit_log:', error instanceof Error ? error.message : error);
   });
@@ -541,9 +568,10 @@ api.post('/auth/change-password', async (c) => {
 // ---- Users ----
 api.get('/users', async (c) => {
   requirePermission(c, 'users:read');
+  const tenantId = c.get('tenantId');
   const { limit = '50', offset = '0', search } = c.req.query();
-  let query = 'SELECT id, name, email, role, is_active, must_change_password, token_version, created_at FROM users WHERE 1=1';
-  const params: (string | number)[] = [];
+  let query = 'SELECT id, name, email, role, is_active, must_change_password, token_version, created_at FROM users WHERE tenant_id = ?';
+  const params: (string | number)[] = [tenantId];
   if (search) {
     query += ' AND (name LIKE ? OR email LIKE ?)';
     const term = `%${search}%`;
@@ -552,7 +580,7 @@ api.get('/users', async (c) => {
   query += ' ORDER BY name LIMIT ? OFFSET ?';
   params.push(parseInt(limit), parseInt(offset));
   const rows = await c.env.DB.prepare(query).bind(...params).all();
-  const countRow: any = await c.env.DB.prepare('SELECT COUNT(*) as total FROM users').first();
+  const countRow: any = await c.env.DB.prepare('SELECT COUNT(*) as total FROM users WHERE tenant_id = ?').bind(tenantId).first();
   return c.json({
     results: rows.results.map(normalizeUser),
     total: Number(countRow?.total ?? rows.results.length),
@@ -578,10 +606,12 @@ api.post('/users', async (c) => {
   const now = new Date().toISOString();
   const passwordHash = await hashPassword(password);
 
+  const tenantId = c.get('tenantId');
+  const creatorId = c.get('user').is_global ? null : c.get('user').id;
   await c.env.DB.prepare(`
-    INSERT INTO users (id, name, email, password_hash, role, is_active, must_change_password, token_version, created_at, updated_at, created_by)
-    VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)
-  `).bind(id, name, email, passwordHash, role, data.is_active === false ? 0 : 1, now, now, c.get('user').id).run();
+    INSERT INTO users (id, name, email, password_hash, role, is_active, must_change_password, token_version, created_at, updated_at, created_by, tenant_id)
+    VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)
+  `).bind(id, name, email, passwordHash, role, data.is_active === false ? 0 : 1, now, now, creatorId, tenantId).run();
 
   return c.json({ id }, 201);
 });
@@ -629,8 +659,9 @@ api.patch('/users/:id', async (c) => {
   fields.push('updated_at = ?');
   values.push(new Date().toISOString());
   values.push(targetId);
+  values.push(c.get('tenantId'));
 
-  await c.env.DB.prepare(`UPDATE users SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
+  await c.env.DB.prepare(`UPDATE users SET ${fields.join(', ')} WHERE id = ? AND tenant_id = ?`).bind(...values).run();
   return c.json({ success: true });
 });
 
@@ -638,8 +669,8 @@ api.delete('/users/:id', async (c) => {
   requirePermission(c, 'users:delete');
   const targetId = c.req.param('id');
   if (targetId === c.get('user').id) return c.json({ error: 'Não é possível excluir o próprio usuário' }, 400);
-  await c.env.DB.prepare('UPDATE users SET is_active = 0, updated_at = ? WHERE id = ?')
-    .bind(new Date().toISOString(), targetId).run();
+  await c.env.DB.prepare('UPDATE users SET is_active = 0, updated_at = ? WHERE id = ? AND tenant_id = ?')
+    .bind(new Date().toISOString(), targetId, c.get('tenantId')).run();
   return c.json({ success: true });
 });
 
@@ -659,10 +690,11 @@ api.post('/admin/seed', async (c) => {
 // ---- Products ----
 api.get('/products', async (c) => {
   requirePermission(c, 'products:read');
+  const tenantId = c.get('tenantId');
   const { limit = '50', offset = '0', active = '1', search } = c.req.query();
   
-  let query = 'SELECT * FROM products WHERE is_active = ?';
-  const params: (string | number)[] = [parseInt(active)];
+  let query = 'SELECT * FROM products WHERE tenant_id = ? AND is_active = ?';
+  const params: (string | number)[] = [tenantId, parseInt(active)];
   
   if (search) {
     query += ' AND (name LIKE ? OR code LIKE ? OR description LIKE ?)';
@@ -672,8 +704,8 @@ api.get('/products', async (c) => {
   
   query += ' ORDER BY name LIMIT ? OFFSET ?';
   
-  let countQuery = 'SELECT COUNT(*) as total FROM products WHERE is_active = ?';
-  const countParams: (string | number)[] = [parseInt(active)];
+  let countQuery = 'SELECT COUNT(*) as total FROM products WHERE tenant_id = ? AND is_active = ?';
+  const countParams: (string | number)[] = [tenantId, parseInt(active)];
   if (search) {
     countQuery += ' AND (name LIKE ? OR code LIKE ? OR description LIKE ?)';
     const term = `%${search}%`;
@@ -690,10 +722,11 @@ api.get('/products', async (c) => {
 // Export products CSV
 api.get('/products/export', async (c) => {
   requirePermission(c, 'products:read');
+  const tenantId = c.get('tenantId');
   const { active = '1', search } = c.req.query();
   
-  let query = 'SELECT code, name, price, cost, stock, min_stock, ncm, cest, origin, tax_group, unit, barcode, description, is_active, image_url FROM products WHERE is_active = ?';
-  const params: (string | number)[] = [parseInt(active)];
+  let query = 'SELECT code, name, price, cost, stock, min_stock, ncm, cest, origin, tax_group, unit, barcode, description, is_active, image_url FROM products WHERE tenant_id = ? AND is_active = ?';
+  const params: (string | number)[] = [tenantId, parseInt(active)];
   
   if (search) {
     query += ' AND (name LIKE ? OR code LIKE ? OR description LIKE ?)';
@@ -724,6 +757,7 @@ api.get('/products/export', async (c) => {
 
 api.get('/products/search', async (c) => {
   requirePermission(c, 'products:read');
+  const tenantId = c.get('tenantId');
   const q = c.req.query('q')?.trim();
   if (!q) return c.json({ results: [] });
 
@@ -731,10 +765,10 @@ api.get('/products/search', async (c) => {
   const exact = await c.env.DB.prepare(`
     SELECT id, code, name, price, stock, unit, barcode, image_url, NULL as snippet
     FROM products
-    WHERE is_active = 1 AND (code = ? OR barcode = ?)
+    WHERE tenant_id = ? AND is_active = 1 AND (code = ? OR barcode = ?)
     ORDER BY name
     LIMIT 5
-  `).bind(q, q).all();
+  `).bind(tenantId, q, q).all();
   if (exact.results.length > 0) return c.json({ results: exact.results });
 
   if (q.length < 2) return c.json({ results: [] });
@@ -746,10 +780,10 @@ api.get('/products/search', async (c) => {
              snippet(products_fts, 1, '<mark>', '</mark>', '...', 32) as snippet
       FROM products_fts
       JOIN products p ON products_fts.rowid = p.rowid
-      WHERE products_fts MATCH ? AND p.is_active = 1
+      WHERE products_fts MATCH ? AND p.is_active = 1 AND p.tenant_id = ?
       ORDER BY rank
       LIMIT 20
-    `).bind(q).all();
+    `).bind(q, tenantId).all();
     return c.json({ results: results.results });
   } catch {
     // Fallback LIKE para consultas que o FTS5 não aceita (ex.: símbolos)
@@ -757,10 +791,10 @@ api.get('/products/search', async (c) => {
     const results = await c.env.DB.prepare(`
       SELECT id, code, name, price, stock, unit, barcode, image_url, NULL as snippet
       FROM products
-      WHERE is_active = 1 AND (name LIKE ? OR code LIKE ? OR barcode LIKE ? OR description LIKE ?)
+      WHERE tenant_id = ? AND is_active = 1 AND (name LIKE ? OR code LIKE ? OR barcode LIKE ? OR description LIKE ?)
       ORDER BY name
       LIMIT 20
-    `).bind(term, term, term, term).all();
+    `).bind(tenantId, term, term, term, term).all();
     return c.json({ results: results.results });
   }
 });
@@ -773,8 +807,8 @@ api.get('/products/low-stock', async (c) => {
 
 api.get('/products/:id', async (c) => {
   requirePermission(c, 'products:read');
-  const product = await c.env.DB.prepare('SELECT * FROM products WHERE id = ?')
-    .bind(c.req.param('id')).first();
+  const product = await c.env.DB.prepare('SELECT * FROM products WHERE id = ? AND tenant_id = ?')
+    .bind(c.req.param('id'), c.get('tenantId')).first();
   if (!product) throw new HTTPException(404, { message: 'Produto não encontrado' });
   return c.json(product);
 });
@@ -828,7 +862,7 @@ api.post('/products', async (c) => {
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   
-  const insertData: Record<string, any> = { id, created_at: now, updated_at: now, created_by: c.get('user').id };
+  const insertData: Record<string, any> = { id, tenant_id: c.get('tenantId'), created_at: now, updated_at: now, created_by: c.get('user').is_global ? null : c.get('user').id };
   for (const key of PRODUCT_ALLOWED_FIELDS) {
     if (data[key] !== undefined) insertData[key] = data[key];
   }
@@ -919,6 +953,7 @@ api.post('/products/import', async (c) => {
     return c.json({ error: 'O arquivo contém códigos de produto duplicados.' }, 400);
   }
 
+  const tenantId = c.get('tenantId');
   const userId = c.get('user').id;
   const now = new Date().toISOString();
 
@@ -927,8 +962,8 @@ api.post('/products/import', async (c) => {
   for (let i = 0; i < products.length; i += 80) {
     const chunk = products.slice(i, i + 80).map((p) => p.code);
     const placeholders = chunk.map(() => '?').join(',');
-    const rows = await c.env.DB.prepare(`SELECT * FROM products WHERE code IN (${placeholders})`)
-      .bind(...chunk).all();
+    const rows = await c.env.DB.prepare(`SELECT * FROM products WHERE tenant_id = ? AND code IN (${placeholders})`)
+      .bind(tenantId, ...chunk).all();
     for (const row of rows.results as any[]) existingByCode.set(String(row.code), row);
   }
 
@@ -943,26 +978,26 @@ api.post('/products/import', async (c) => {
     if (!existing) {
       const productId = crypto.randomUUID();
       statements.push(c.env.DB.prepare(`
-        INSERT INTO products (id, code, name, price, cost, stock, min_stock, unit, ncm, cest, origin, tax_group, barcode, description, image_url, is_active, created_at, updated_at, created_by)
-        VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+        INSERT INTO products (id, tenant_id, code, name, price, cost, stock, min_stock, unit, ncm, cest, origin, tax_group, barcode, description, image_url, is_active, created_at, updated_at, created_by)
+        VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
       `).bind(
-        productId, p.code, p.name, p.price ?? 0, p.cost ?? 0, p.minStock ?? 0,
+        productId, tenantId, p.code, p.name, p.price ?? 0, p.cost ?? 0, p.minStock ?? 0,
         p.unit ?? 'UN', ncm, cest, origin ?? '0', taxGroup ?? 'A',
         p.barcode ?? null, p.description ?? null, p.imageUrl ?? null,
         now, now, userId
       ));
       if (p.stock !== undefined && p.stock !== 0) {
         statements.push(c.env.DB.prepare(`
-          INSERT INTO kardex (id, product_id, type, quantity, balance_after, description, operator_id, date, created_at)
-          VALUES (?, ?, 'ADJUSTMENT', ?, ?, 'Ajuste por importação CSV', ?, ?, ?)
-        `).bind(crypto.randomUUID(), productId, p.stock, p.stock, userId, now, now));
+          INSERT INTO kardex (id, tenant_id, product_id, type, quantity, balance_after, description, operator_id, date, created_at)
+          VALUES (?, ?, ?, 'ADJUSTMENT', ?, ?, 'Ajuste por importação CSV', ?, ?, ?)
+        `).bind(crypto.randomUUID(), tenantId, productId, p.stock, p.stock, userId, now, now));
       }
     } else {
       statements.push(c.env.DB.prepare(`
         UPDATE products SET
           name = ?, price = ?, cost = ?, min_stock = ?, unit = ?, ncm = ?, cest = ?,
           origin = ?, tax_group = ?, barcode = ?, description = ?, image_url = ?, updated_at = ?
-        WHERE id = ?
+        WHERE id = ? AND tenant_id = ?
       `).bind(
         p.name,
         p.price !== undefined ? p.price : existing.price,
@@ -977,14 +1012,15 @@ api.post('/products/import', async (c) => {
         p.description !== undefined ? p.description : existing.description,
         p.imageUrl !== undefined ? p.imageUrl : existing.image_url,
         now,
-        existing.id
+        existing.id,
+        tenantId
       ));
       if (p.stock !== undefined && Number(existing.stock) !== p.stock) {
         const delta = round2(p.stock - Number(existing.stock));
         statements.push(c.env.DB.prepare(`
-          INSERT INTO kardex (id, product_id, type, quantity, balance_after, description, operator_id, date, created_at)
-          VALUES (?, ?, 'ADJUSTMENT', ?, ?, 'Ajuste por importação CSV', ?, ?, ?)
-        `).bind(crypto.randomUUID(), existing.id, delta, p.stock, userId, now, now));
+          INSERT INTO kardex (id, tenant_id, product_id, type, quantity, balance_after, description, operator_id, date, created_at)
+          VALUES (?, ?, ?, 'ADJUSTMENT', ?, ?, 'Ajuste por importação CSV', ?, ?, ?)
+        `).bind(crypto.randomUUID(), tenantId, existing.id, delta, p.stock, userId, now, now));
       }
     }
   }
@@ -1030,19 +1066,20 @@ api.post('/products/invoice-entry', async (c) => {
     invoiceProducts.push({ ...base, quantity });
   }
 
+  const tenantId = c.get('tenantId');
   const userId = c.get('user').id;
   const now = new Date().toISOString();
 
   // Idempotência: uma NF-e (accessKey) só pode gerar entradas SUPPLY uma vez
   const prior: any = await c.env.DB.prepare(
-    "SELECT id FROM kardex WHERE reference_doc = ? AND type = 'SUPPLY' LIMIT 1"
-  ).bind(accessKey).first();
+    "SELECT id FROM kardex WHERE tenant_id = ? AND reference_doc = ? AND type = 'SUPPLY' LIMIT 1"
+  ).bind(tenantId, accessKey).first();
   if (prior) return c.json({ error: 'Esta NF-e já foi importada.' }, 409);
 
   // Fornecedor (upsert por documento)
   const existingSupplier: any = await c.env.DB.prepare(
-    'SELECT id, is_active FROM suppliers WHERE document = ?'
-  ).bind(supplierDoc).first();
+    'SELECT id, is_active FROM suppliers WHERE tenant_id = ? AND document = ?'
+  ).bind(tenantId, supplierDoc).first();
   if (existingSupplier && !existingSupplier.is_active) {
     return c.json({ error: 'O fornecedor precisa estar ativo para importar a nota.' }, 409);
   }
@@ -1053,8 +1090,8 @@ api.post('/products/invoice-entry', async (c) => {
   for (let i = 0; i < sorted.length; i += 80) {
     const chunk = sorted.slice(i, i + 80).map((p) => p.code);
     const placeholders = chunk.map(() => '?').join(',');
-    const rows = await c.env.DB.prepare(`SELECT * FROM products WHERE code IN (${placeholders})`)
-      .bind(...chunk).all();
+    const rows = await c.env.DB.prepare(`SELECT * FROM products WHERE tenant_id = ? AND code IN (${placeholders})`)
+      .bind(tenantId, ...chunk).all();
     for (const row of rows.results as any[]) existingByCode.set(String(row.code), row);
   }
   for (const p of sorted) {
@@ -1067,14 +1104,14 @@ api.post('/products/invoice-entry', async (c) => {
   const statements: D1PreparedStatement[] = [];
 
   if (existingSupplier) {
-    statements.push(c.env.DB.prepare('UPDATE suppliers SET name = ?, updated_at = ? WHERE id = ?')
-      .bind(supplierName, now, existingSupplier.id));
+    statements.push(c.env.DB.prepare('UPDATE suppliers SET name = ?, updated_at = ? WHERE id = ? AND tenant_id = ?')
+      .bind(supplierName, now, existingSupplier.id, tenantId));
   } else {
     statements.push(c.env.DB.prepare(`
-      INSERT INTO suppliers (id, name, document, email, phone, address, is_active, created_by, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+      INSERT INTO suppliers (id, tenant_id, name, document, email, phone, address, is_active, created_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
     `).bind(
-      crypto.randomUUID(), supplierName, supplierDoc,
+      crypto.randomUUID(), tenantId, supplierName, supplierDoc,
       supplier.email || null, supplier.phone || null, supplier.address || null,
       userId, now, now
     ));
@@ -1085,10 +1122,10 @@ api.post('/products/invoice-entry', async (c) => {
     const ncm = formatNcm(p.ncm);
     if (!existing) {
       statements.push(c.env.DB.prepare(`
-        INSERT INTO products (id, code, name, price, cost, stock, min_stock, unit, ncm, origin, tax_group, is_active, created_at, updated_at, created_by)
-        VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, '0', 'A', 1, ?, ?, ?)
+        INSERT INTO products (id, tenant_id, code, name, price, cost, stock, min_stock, unit, ncm, origin, tax_group, is_active, created_at, updated_at, created_by)
+        VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, '0', 'A', 1, ?, ?, ?)
       `).bind(
-        crypto.randomUUID(), p.code, p.name,
+        crypto.randomUUID(), tenantId, p.code, p.name,
         p.price !== undefined ? p.price : round2((p.cost ?? 0) * 1.5),
         p.cost ?? 0,
         p.unit && p.unit.trim() ? p.unit.trim().toUpperCase().slice(0, 10) : 'UN',
@@ -1096,15 +1133,15 @@ api.post('/products/invoice-entry', async (c) => {
       ));
     } else {
       statements.push(c.env.DB.prepare(
-        'UPDATE products SET cost = ?, ncm = ?, updated_at = ? WHERE id = ?'
-      ).bind(p.cost !== undefined ? p.cost : existing.cost, ncm ?? existing.ncm, now, existing.id));
+        'UPDATE products SET cost = ?, ncm = ?, updated_at = ? WHERE id = ? AND tenant_id = ?'
+      ).bind(p.cost !== undefined ? p.cost : existing.cost, ncm ?? existing.ncm, now, existing.id, tenantId));
     }
     // O trigger trigger_kardex_stock_update aplica balance_after em products.stock
     statements.push(c.env.DB.prepare(`
-      INSERT INTO kardex (id, product_id, type, quantity, balance_after, reference_doc, description, operator_id, date, created_at)
-      SELECT ?, id, 'SUPPLY', ?, stock + ?, ?, 'Entrada por NF-e', ?, ?, ?
-      FROM products WHERE code = ?
-    `).bind(crypto.randomUUID(), p.quantity, p.quantity, accessKey, userId, now, now, p.code));
+      INSERT INTO kardex (id, tenant_id, product_id, type, quantity, balance_after, reference_doc, description, operator_id, date, created_at)
+      SELECT ?, tenant_id, id, 'SUPPLY', ?, stock + ?, ?, 'Entrada por NF-e', ?, ?, ?
+      FROM products WHERE tenant_id = ? AND code = ?
+    `).bind(crypto.randomUUID(), p.quantity, p.quantity, accessKey, userId, now, now, tenantId, p.code));
   }
 
   try {
@@ -1143,15 +1180,16 @@ api.patch('/products/:id', async (c) => {
   fields.push('updated_at = ?');
   values.push(now);
   values.push(c.req.param('id'));
+  values.push(c.get('tenantId'));
   
-  await c.env.DB.prepare(`UPDATE products SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
+  await c.env.DB.prepare(`UPDATE products SET ${fields.join(', ')} WHERE id = ? AND tenant_id = ?`).bind(...values).run();
   return c.json({ success: true });
 });
 
 api.delete('/products/:id', async (c) => {
   requirePermission(c, 'products:delete');
-  await c.env.DB.prepare('UPDATE products SET is_active = 0, updated_at = ? WHERE id = ?')
-    .bind(new Date().toISOString(), c.req.param('id')).run();
+  await c.env.DB.prepare('UPDATE products SET is_active = 0, updated_at = ? WHERE id = ? AND tenant_id = ?')
+    .bind(new Date().toISOString(), c.req.param('id'), c.get('tenantId')).run();
   return c.json({ success: true });
 });
 
@@ -1298,18 +1336,19 @@ api.get('/cash-register/closed', async (c) => {
   const safeLimit = Math.min(Math.max(parseInt(limit) || 50, 1), 200);
   const safeOffset = Math.max(parseInt(offset) || 0, 0);
 
+  const tenantId = c.get('tenantId');
   const rows = await c.env.DB.prepare(`
     SELECT cr.*, u.name as operator_name
     FROM cash_registers cr
     LEFT JOIN users u ON cr.operator_id = u.id
-    WHERE cr.status = 'CLOSED'
+    WHERE cr.tenant_id = ? AND cr.status = 'CLOSED'
     ORDER BY cr.closed_at DESC
     LIMIT ? OFFSET ?
-  `).bind(safeLimit, safeOffset).all();
+  `).bind(tenantId, safeLimit, safeOffset).all();
 
   const countRow: any = await c.env.DB.prepare(`
-    SELECT COUNT(*) as total FROM cash_registers WHERE status = 'CLOSED'
-  `).first();
+    SELECT COUNT(*) as total FROM cash_registers WHERE tenant_id = ? AND status = 'CLOSED'
+  `).bind(tenantId).first();
 
   return c.json({ results: rows.results, total: Number(countRow?.total ?? 0) });
 });
@@ -1321,18 +1360,19 @@ api.get('/cash-register/open', async (c) => {
   const safeLimit = Math.min(Math.max(parseInt(limit) || 50, 1), 200);
   const safeOffset = Math.max(parseInt(offset) || 0, 0);
 
+  const tenantId = c.get('tenantId');
   const rows = await c.env.DB.prepare(`
     SELECT cr.*, u.name as operator_name
     FROM cash_registers cr
     LEFT JOIN users u ON cr.operator_id = u.id
-    WHERE cr.status = 'OPEN'
+    WHERE cr.tenant_id = ? AND cr.status = 'OPEN'
     ORDER BY cr.opened_at DESC
     LIMIT ? OFFSET ?
-  `).bind(safeLimit, safeOffset).all();
+  `).bind(tenantId, safeLimit, safeOffset).all();
 
   const countRow: any = await c.env.DB.prepare(`
-    SELECT COUNT(*) as total FROM cash_registers WHERE status = 'OPEN'
-  `).first();
+    SELECT COUNT(*) as total FROM cash_registers WHERE tenant_id = ? AND status = 'OPEN'
+  `).bind(tenantId).first();
 
   return c.json({ results: rows.results, total: Number(countRow?.total ?? 0) });
 });
@@ -1344,8 +1384,9 @@ api.get('/cash-register/transactions', async (c) => {
   const safeLimit = Math.min(Math.max(parseInt(limit) || 50, 1), 200);
   const safeOffset = Math.max(parseInt(offset) || 0, 0);
 
-  let where = 'WHERE 1=1';
-  const params: (string | number)[] = [];
+  const tenantId = c.get('tenantId');
+  let where = 'WHERE ct.tenant_id = ?';
+  const params: (string | number)[] = [tenantId];
   if (type) { where += ' AND ct.type = ?'; params.push(type); }
   if (register_id) { where += ' AND ct.register_id = ?'; params.push(register_id); }
 
@@ -1372,8 +1413,8 @@ api.post('/cash-register/:id/force-close', async (c) => {
   const registerId = c.req.param('id');
   const { user_counted = 0, description = 'Fechamento forçado pelo administrador' } = await c.req.json();
 
-  const register: any = await c.env.DB.prepare('SELECT * FROM cash_registers WHERE id = ?')
-    .bind(registerId).first();
+  const register: any = await c.env.DB.prepare('SELECT * FROM cash_registers WHERE id = ? AND tenant_id = ?')
+    .bind(registerId, c.get('tenantId')).first();
 
   if (!register) return c.json({ error: 'Caixa não encontrado' }, 404);
   if (register.status === 'CLOSED') return c.json({ error: 'Caixa já está fechado' }, 400);
@@ -1387,8 +1428,8 @@ api.get('/sales', async (c) => {
   requirePermission(c, 'sales:read');
   const { limit = '50', offset = '0', date_from, date_to, operator_id, customer_id, payment_method, status } = c.req.query();
 
-  const where: string[] = ['1=1'];
-  const params: (string | number)[] = [];
+  const where: string[] = ['s.tenant_id = ?'];
+  const params: (string | number)[] = [c.get('tenantId')];
 
   if (date_from) { where.push('date(s.date) >= date(?)'); params.push(date_from); }
   if (date_to) { where.push('date(s.date) <= date(?)'); params.push(date_to); }
@@ -1429,11 +1470,11 @@ api.get('/sales/analytics/summary', async (c) => {
   const startDate = c.req.query('startDate') || c.req.query('date_from');
   const endDate = c.req.query('endDate') || c.req.query('date_to');
 
-  const filters: string[] = [];
-  const params: (string | number)[] = [];
+  const filters: string[] = ['s.tenant_id = ?'];
+  const params: (string | number)[] = [c.get('tenantId')];
   if (startDate) { filters.push('date(s.date) >= date(?)'); params.push(startDate); }
   if (endDate) { filters.push('date(s.date) <= date(?)'); params.push(endDate); }
-  const whereSql = filters.length ? ` AND ${filters.join(' AND ')}` : '';
+  const whereSql = ` AND ${filters.join(' AND ')}`;
 
   const summary: any = await c.env.DB.prepare(`
     SELECT
@@ -1490,6 +1531,7 @@ api.get('/sales/analytics/summary', async (c) => {
 api.get('/sales/daily/summary', async (c) => {
   requirePermission(c, 'reports:read');
 
+  const tenantId = c.get('tenantId');
   const summary: any = await c.env.DB.prepare(`
     SELECT
       COUNT(*) AS total_sales,
@@ -1500,17 +1542,17 @@ api.get('/sales/daily/summary', async (c) => {
       SUM(CASE WHEN payment_method = 'CREDIT' THEN total ELSE 0 END) AS credit_revenue,
       SUM(CASE WHEN payment_method = 'DEBIT' THEN total ELSE 0 END) AS debit_revenue
     FROM sales
-    WHERE is_cancelled = 0 AND date(date) = date('now')
-  `).first();
+    WHERE tenant_id = ? AND is_cancelled = 0 AND date(date) = date('now')
+  `).bind(tenantId).first();
 
   const recentSales = await c.env.DB.prepare(`
     SELECT s.id, s.total, s.payment_method, s.date,
            (SELECT COUNT(*) FROM sale_items si WHERE si.sale_id = s.id) AS item_count
     FROM sales s
-    WHERE s.is_cancelled = 0 AND date(s.date) = date('now')
+    WHERE s.tenant_id = ? AND s.is_cancelled = 0 AND date(s.date) = date('now')
     ORDER BY s.date DESC
     LIMIT 20
-  `).all();
+  `).bind(tenantId).all();
 
   return c.json({
     summary: {
@@ -1535,6 +1577,7 @@ api.post('/sales', async (c) => {
   requirePermission(c, 'sales:create');
   const body: any = await c.req.json().catch(() => ({}));
   const operatorId = c.get('user').id;
+  const tenantId = c.get('tenantId');
   const now = new Date().toISOString();
 
   // ---- Normalização / validação do payload (camelCase legado + snake_case) ----
@@ -1613,8 +1656,8 @@ api.post('/sales', async (c) => {
   // ---- Idempotência (request_id por operador) ----
   if (requestIdValue) {
     const prior: any = await c.env.DB.prepare(
-      'SELECT request_hash, response_snapshot FROM sales WHERE operator_id = ? AND request_id = ?'
-    ).bind(operatorId, requestIdValue).first();
+      'SELECT request_hash, response_snapshot FROM sales WHERE operator_id = ? AND request_id = ? AND tenant_id = ?'
+    ).bind(operatorId, requestIdValue, tenantId).first();
     if (prior) {
       if (prior.request_hash !== requestHash || !prior.response_snapshot) {
         return c.json({ error: 'Identificador já utilizado em outra venda.' }, 409);
@@ -1630,9 +1673,9 @@ api.post('/sales', async (c) => {
   // ---- Caixa aberto obrigatório ----
   const openRegister: any = await c.env.DB.prepare(`
     SELECT id FROM cash_registers
-    WHERE operator_id = ? AND status = 'OPEN'
+    WHERE operator_id = ? AND status = 'OPEN' AND tenant_id = ?
     ORDER BY opened_at DESC LIMIT 1
-  `).bind(operatorId).first();
+  `).bind(operatorId, tenantId).first();
   if (!openRegister) {
     return c.json({ error: 'Nenhum caixa aberto para registrar a venda' }, 400);
   }
@@ -1649,8 +1692,8 @@ api.post('/sales', async (c) => {
 
   const placeholders = productIds.map(() => '?').join(',');
   const productRows = await c.env.DB.prepare(
-    `SELECT id, code, name, stock, price FROM products WHERE id IN (${placeholders}) AND is_active = 1`
-  ).bind(...productIds).all();
+    `SELECT id, code, name, stock, price FROM products WHERE id IN (${placeholders}) AND is_active = 1 AND tenant_id = ?`
+  ).bind(...productIds, tenantId).all();
   const byId = new Map<string, StockedProduct & { code: string }>(
     (productRows.results as any[]).map((p) => [p.id, {
       id: p.id,
@@ -1679,8 +1722,8 @@ api.post('/sales', async (c) => {
 
     let customerName: string | null = null;
     if (customerIdValue) {
-      const customer: any = await c.env.DB.prepare('SELECT name FROM customers WHERE id = ?')
-        .bind(customerIdValue).first();
+      const customer: any = await c.env.DB.prepare('SELECT name FROM customers WHERE id = ? AND tenant_id = ?')
+        .bind(customerIdValue, tenantId).first();
       customerName = customer?.name ?? null;
     }
     const operatorName = c.get('user').name;
@@ -1731,11 +1774,11 @@ api.post('/sales', async (c) => {
     const statements: D1PreparedStatement[] = [
       c.env.DB.prepare(`
         INSERT INTO sales (
-          id, total, subtotal, discount, payment_method, customer_id, operator_id,
+          id, tenant_id, total, subtotal, discount, payment_method, customer_id, operator_id,
           register_id, request_id, request_hash, response_snapshot, notes, date, created_at, fiscal_status, is_cancelled
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0)
       `).bind(
-        saleId, total, subtotal, totalDiscount, paymentMethod, customerIdValue, operatorId,
+        saleId, tenantId, total, subtotal, totalDiscount, paymentMethod, customerIdValue, operatorId,
         registerId, requestIdValue, requestHash, JSON.stringify(snapshot), notes, now, now
       ),
     ];
@@ -1744,33 +1787,33 @@ api.post('/sales', async (c) => {
       const itemDiscount = priced.itemDiscount;
       const lineTotal = round2(priced.itemTotal - itemDiscount);
       statements.push(c.env.DB.prepare(`
-        INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price, discount, total, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO sale_items (id, tenant_id, sale_id, product_id, quantity, unit_price, discount, total, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).bind(
-        crypto.randomUUID(), saleId, priced.product.id, priced.item.quantity,
+        crypto.randomUUID(), tenantId, saleId, priced.product.id, priced.item.quantity,
         priced.unitPrice, itemDiscount, lineTotal, now
       ));
       // O trigger trigger_kardex_stock_update aplica balance_after em products.stock
       statements.push(c.env.DB.prepare(`
-        INSERT INTO kardex (id, product_id, type, quantity, balance_after, sale_id, register_id, description, operator_id, date, created_at)
-        SELECT ?, id, 'SALE', ?, stock - ?, ?, ?, ?, ?, ?, ?
-        FROM products WHERE id = ?
+        INSERT INTO kardex (id, tenant_id, product_id, type, quantity, balance_after, sale_id, register_id, description, operator_id, date, created_at)
+        SELECT ?, tenant_id, id, 'SALE', ?, stock - ?, ?, ?, ?, ?, ?, ?
+        FROM products WHERE id = ? AND tenant_id = ?
       `).bind(
         crypto.randomUUID(), priced.item.quantity, priced.item.quantity,
-        saleId, registerId, `Venda: ${saleId}`, operatorId, now, now, priced.product.id
+        saleId, registerId, `Venda: ${saleId}`, operatorId, now, now, priced.product.id, tenantId
       ));
     }
 
     for (const pay of paymentList) {
       statements.push(c.env.DB.prepare(
-        'INSERT INTO sale_payments (id, sale_id, method, amount) VALUES (?, ?, ?, ?)'
-      ).bind(crypto.randomUUID(), saleId, pay.method, pay.amount));
+        'INSERT INTO sale_payments (id, tenant_id, sale_id, method, amount) VALUES (?, ?, ?, ?, ?)'
+      ).bind(crypto.randomUUID(), tenantId, saleId, pay.method, pay.amount));
       if (pay.method === 'CASH') {
         statements.push(c.env.DB.prepare(`
-          INSERT INTO cash_transactions (id, register_id, type, amount, description, operator_id, reference_id, date, created_at)
-          VALUES (?, ?, 'SALE', ?, ?, ?, ?, ?, ?)
+          INSERT INTO cash_transactions (id, tenant_id, register_id, type, amount, description, operator_id, reference_id, date, created_at)
+          VALUES (?, ?, ?, 'SALE', ?, ?, ?, ?, ?, ?)
         `).bind(
-          crypto.randomUUID(), registerId, pay.amount,
+          crypto.randomUUID(), tenantId, registerId, pay.amount,
           `Venda: ${saleId}`, operatorId, saleId, now, now
         ));
       }
@@ -1790,27 +1833,28 @@ api.post('/sales', async (c) => {
 
 api.get('/sales/:id', async (c) => {
   requirePermission(c, 'sales:read');
+  const tenantId = c.get('tenantId');
   const sale: any = await c.env.DB.prepare(`
     SELECT s.*, c.name AS customer_name, c.email AS customer_email, u.name AS operator_name
     FROM sales s
-    LEFT JOIN customers c ON c.id = s.customer_id
+    LEFT JOIN customers c ON c.id = s.customer_id AND c.tenant_id = s.tenant_id
     LEFT JOIN users u ON u.id = s.operator_id
-    WHERE s.id = ?
-  `).bind(c.req.param('id')).first();
+    WHERE s.id = ? AND s.tenant_id = ?
+  `).bind(c.req.param('id'), tenantId).first();
   if (!sale) throw new HTTPException(404, { message: 'Venda não encontrada' });
 
   const items = await c.env.DB.prepare(`
     SELECT si.*, p.name as product_name, p.code as product_code, p.unit
     FROM sale_items si
     LEFT JOIN products p ON si.product_id = p.id
-    WHERE si.sale_id = ?
+    WHERE si.sale_id = ? AND si.tenant_id = ?
     ORDER BY si.created_at
-  `).bind(sale.id).all();
-  const payments = await c.env.DB.prepare('SELECT * FROM sale_payments WHERE sale_id = ?')
-    .bind(sale.id).all();
+  `).bind(sale.id, tenantId).all();
+  const payments = await c.env.DB.prepare('SELECT * FROM sale_payments WHERE sale_id = ? AND tenant_id = ?')
+    .bind(sale.id, tenantId).all();
   const transactions = await c.env.DB.prepare(`
-    SELECT type, amount, description, date FROM cash_transactions WHERE reference_id = ?
-  `).bind(sale.id).all();
+    SELECT type, amount, description, date FROM cash_transactions WHERE reference_id = ? AND tenant_id = ?
+  `).bind(sale.id, tenantId).all();
 
   return c.json({
     ...sale,
@@ -1829,9 +1873,10 @@ api.post('/sales/:id/cancel', async (c) => {
     return c.json({ error: 'Informe o motivo do cancelamento (5 a 200 caracteres).' }, 400);
   }
 
+  const tenantId = c.get('tenantId');
   const sale: any = await c.env.DB.prepare(
-    'SELECT id, is_cancelled, register_id, fiscal_status FROM sales WHERE id = ?'
-  ).bind(saleId).first();
+    'SELECT id, is_cancelled, register_id, fiscal_status FROM sales WHERE id = ? AND tenant_id = ?'
+  ).bind(saleId, tenantId).first();
   if (!sale) return c.json({ error: 'Venda não encontrada.' }, 404);
   if (sale.is_cancelled) return c.json({ error: 'Venda já está cancelada.' }, 409);
   if (['AUTHORIZED', 'OFFLINE'].includes(sale.fiscal_status)) {
@@ -1839,36 +1884,36 @@ api.post('/sales/:id/cancel', async (c) => {
   }
 
   const register: any = sale.register_id
-    ? await c.env.DB.prepare("SELECT id FROM cash_registers WHERE id = ? AND status = 'OPEN'")
-        .bind(sale.register_id).first()
+    ? await c.env.DB.prepare("SELECT id FROM cash_registers WHERE id = ? AND status = 'OPEN' AND tenant_id = ?")
+        .bind(sale.register_id, tenantId).first()
     : null;
   if (!register) {
     return c.json({ error: 'O caixa da venda já foi fechado.' }, 409);
   }
 
   const items = await c.env.DB.prepare(
-    'SELECT product_id, quantity FROM sale_items WHERE sale_id = ? ORDER BY product_id'
-  ).bind(saleId).all();
+    'SELECT product_id, quantity FROM sale_items WHERE sale_id = ? AND tenant_id = ? ORDER BY product_id'
+  ).bind(saleId, tenantId).all();
 
   const now = new Date().toISOString();
   const statements: D1PreparedStatement[] = [
-    c.env.DB.prepare('UPDATE sales SET is_cancelled = 1, cancellation_reason = ? WHERE id = ?')
-      .bind(reason, saleId),
+    c.env.DB.prepare('UPDATE sales SET is_cancelled = 1, cancellation_reason = ? WHERE id = ? AND tenant_id = ?')
+      .bind(reason, saleId, tenantId),
   ];
 
   for (const item of items.results as any[]) {
     statements.push(c.env.DB.prepare(`
-      INSERT INTO kardex (id, product_id, type, quantity, balance_after, description, operator_id, date, created_at)
-      SELECT ?, id, 'ADJUSTMENT', ?, stock + ?, ?, ?, ?, ?
-      FROM products WHERE id = ?
+      INSERT INTO kardex (id, tenant_id, product_id, type, quantity, balance_after, description, operator_id, date, created_at)
+      SELECT ?, tenant_id, id, 'ADJUSTMENT', ?, stock + ?, ?, ?, ?, ?
+      FROM products WHERE id = ? AND tenant_id = ?
     `).bind(
       crypto.randomUUID(), Number(item.quantity), Number(item.quantity),
-      `Cancelamento venda: ${saleId}`, c.get('user').id, now, now, item.product_id
+      `Cancelamento venda: ${saleId}`, c.get('user').id, now, now, item.product_id, tenantId
     ));
   }
 
   // O trigger de DELETE devolve o saldo do caixa
-  statements.push(c.env.DB.prepare('DELETE FROM cash_transactions WHERE reference_id = ?').bind(saleId));
+  statements.push(c.env.DB.prepare('DELETE FROM cash_transactions WHERE reference_id = ? AND tenant_id = ?').bind(saleId, tenantId));
 
   try {
     await c.env.DB.batch(statements);
@@ -1882,12 +1927,13 @@ api.post('/sales/:id/cancel', async (c) => {
 // ---- Customers ----
 api.get('/customers', async (c) => {
   requirePermission(c, 'customers:read');
+  const tenantId = c.get('tenantId');
   const { limit = '50', offset = '0', search } = c.req.query();
   
-  let query = 'SELECT * FROM customers WHERE is_active = 1';
-  const params: (string | number)[] = [];
-  let countQuery = 'SELECT COUNT(*) as total FROM customers WHERE is_active = 1';
-  const countParams: (string | number)[] = [];
+  let query = 'SELECT * FROM customers WHERE tenant_id = ? AND is_active = 1';
+  const params: (string | number)[] = [tenantId];
+  let countQuery = 'SELECT COUNT(*) as total FROM customers WHERE tenant_id = ? AND is_active = 1';
+  const countParams: (string | number)[] = [tenantId];
   
   if (search) {
     query += ' AND (name LIKE ? OR document LIKE ? OR email LIKE ?)';
@@ -1907,8 +1953,8 @@ api.get('/customers', async (c) => {
 
 api.get('/customers/:id', async (c) => {
   requirePermission(c, 'customers:read');
-  const customer: any = await c.env.DB.prepare('SELECT * FROM customers WHERE id = ?')
-    .bind(c.req.param('id')).first();
+  const customer: any = await c.env.DB.prepare('SELECT * FROM customers WHERE id = ? AND tenant_id = ?')
+    .bind(c.req.param('id'), c.get('tenantId')).first();
   if (!customer) return c.json({ error: 'Cliente não encontrado' }, 404);
   return c.json(customer);
 });
@@ -1920,9 +1966,9 @@ api.post('/customers', async (c) => {
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   await c.env.DB.prepare(`
-    INSERT INTO customers (id, name, document, email, phone, address, credit_limit, current_debt, is_active, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)
-  `).bind(id, data.name, data.document ?? null, data.email ?? null, data.phone ?? null,
+    INSERT INTO customers (id, tenant_id, name, document, email, phone, address, credit_limit, current_debt, is_active, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)
+  `).bind(id, c.get('tenantId'), data.name, data.document ?? null, data.email ?? null, data.phone ?? null,
     data.address ?? null, Number(data.credit_limit ?? 0), now, now).run();
   return c.json({ id }, 201);
 });
@@ -1940,7 +1986,8 @@ api.patch('/customers/:id', async (c) => {
   fields.push('updated_at = ?');
   values.push(new Date().toISOString());
   values.push(c.req.param('id'));
-  await c.env.DB.prepare(`UPDATE customers SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
+  values.push(c.get('tenantId'));
+  await c.env.DB.prepare(`UPDATE customers SET ${fields.join(', ')} WHERE id = ? AND tenant_id = ?`).bind(...values).run();
   return c.json({ success: true });
 });
 
@@ -1955,8 +2002,8 @@ api.get('/suppliers', async (c) => {
   requirePermission(c, 'products:read');
   const { limit = '50', offset = '0', search, document, include_inactive } = c.req.query();
 
-  const where: string[] = [];
-  const params: (string | number)[] = [];
+  const where: string[] = ['tenant_id = ?'];
+  const params: (string | number)[] = [c.get('tenantId')];
 
   if (include_inactive !== '1') where.push('is_active = 1');
   if (document !== undefined && document !== '') {
@@ -1987,14 +2034,15 @@ api.get('/suppliers', async (c) => {
 
 api.get('/suppliers/:id', async (c) => {
   requirePermission(c, 'products:read');
-  const supplier: any = await c.env.DB.prepare('SELECT * FROM suppliers WHERE id = ?')
-    .bind(c.req.param('id')).first();
+  const supplier: any = await c.env.DB.prepare('SELECT * FROM suppliers WHERE id = ? AND tenant_id = ?')
+    .bind(c.req.param('id'), c.get('tenantId')).first();
   if (!supplier) return c.json({ error: 'Fornecedor não encontrado' }, 404);
   return c.json(supplier);
 });
 
 api.post('/suppliers', async (c) => {
   requirePermission(c, 'products:create');
+  const tenantId = c.get('tenantId');
   const data: any = await c.req.json().catch(() => ({}));
   const name = String(data.name ?? '').trim();
   const document = digitsOnly(data.document);
@@ -2002,8 +2050,8 @@ api.post('/suppliers', async (c) => {
     return c.json({ error: 'Confira o nome e o documento do fornecedor.' }, 400);
   }
 
-  const existing: any = await c.env.DB.prepare('SELECT * FROM suppliers WHERE document = ?')
-    .bind(document).first();
+  const existing: any = await c.env.DB.prepare('SELECT * FROM suppliers WHERE document = ? AND tenant_id = ?')
+    .bind(document, tenantId).first();
   const now = new Date().toISOString();
   const userId = c.get('user').id;
 
@@ -2020,13 +2068,14 @@ api.post('/suppliers', async (c) => {
       }
     }
     values.push(existing.id);
-    await c.env.DB.prepare(`UPDATE suppliers SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
-    const updated: any = await c.env.DB.prepare('SELECT * FROM suppliers WHERE id = ?').bind(existing.id).first();
+    values.push(tenantId);
+    await c.env.DB.prepare(`UPDATE suppliers SET ${fields.join(', ')} WHERE id = ? AND tenant_id = ?`).bind(...values).run();
+    const updated: any = await c.env.DB.prepare('SELECT * FROM suppliers WHERE id = ? AND tenant_id = ?').bind(existing.id, tenantId).first();
     return c.json(updated, 201);
   }
 
   const id = crypto.randomUUID();
-  const colValues: Record<string, string | number | null> = { id, name, document };
+  const colValues: Record<string, string | number | null> = { id, tenant_id: tenantId, name, document };
   for (const key of SUPPLIER_TEXT_FIELDS) {
     if (key === 'name') continue;
     const raw = data[key];
@@ -2047,15 +2096,16 @@ api.post('/suppliers', async (c) => {
     `INSERT INTO suppliers (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`
   ).bind(...cols.map((col) => colValues[col])).run();
 
-  const created: any = await c.env.DB.prepare('SELECT * FROM suppliers WHERE id = ?').bind(id).first();
+  const created: any = await c.env.DB.prepare('SELECT * FROM suppliers WHERE id = ? AND tenant_id = ?').bind(id, tenantId).first();
   return c.json(created, 201);
 });
 
 api.patch('/suppliers/:id', async (c) => {
   requirePermission(c, 'products:update');
+  const tenantId = c.get('tenantId');
   const id = c.req.param('id');
   const data: any = await c.req.json().catch(() => ({}));
-  const existing: any = await c.env.DB.prepare('SELECT * FROM suppliers WHERE id = ?').bind(id).first();
+  const existing: any = await c.env.DB.prepare('SELECT * FROM suppliers WHERE id = ? AND tenant_id = ?').bind(id, tenantId).first();
   if (!existing) return c.json({ error: 'Fornecedor não encontrado' }, 404);
 
   const fields: string[] = [];
@@ -2089,23 +2139,24 @@ api.patch('/suppliers/:id', async (c) => {
   fields.push('updated_at = ?');
   values.push(new Date().toISOString());
   values.push(id);
+  values.push(tenantId);
 
   try {
-    await c.env.DB.prepare(`UPDATE suppliers SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
+    await c.env.DB.prepare(`UPDATE suppliers SET ${fields.join(', ')} WHERE id = ? AND tenant_id = ?`).bind(...values).run();
   } catch (error: any) {
     if (String(error?.message ?? '').includes('UNIQUE')) {
       return c.json({ error: 'Já existe um fornecedor com este documento.' }, 409);
     }
     throw error;
   }
-  const updated: any = await c.env.DB.prepare('SELECT * FROM suppliers WHERE id = ?').bind(id).first();
+  const updated: any = await c.env.DB.prepare('SELECT * FROM suppliers WHERE id = ? AND tenant_id = ?').bind(id, tenantId).first();
   return c.json(updated);
 });
 
 api.delete('/suppliers/:id', async (c) => {
   requirePermission(c, 'products:delete');
-  await c.env.DB.prepare('UPDATE suppliers SET is_active = 0, updated_at = ? WHERE id = ?')
-    .bind(new Date().toISOString(), c.req.param('id')).run();
+  await c.env.DB.prepare('UPDATE suppliers SET is_active = 0, updated_at = ? WHERE id = ? AND tenant_id = ?')
+    .bind(new Date().toISOString(), c.req.param('id'), c.get('tenantId')).run();
   return c.json({ success: true });
 });
 
@@ -2114,8 +2165,8 @@ api.get('/financial', async (c) => {
   requirePermission(c, 'financial:read');
   const { limit = '50', offset = '0', type, status, date_from, date_to } = c.req.query();
   
-  let where = 'WHERE 1=1';
-  const params: (string | number)[] = [];
+  let where = 'WHERE tenant_id = ?';
+  const params: (string | number)[] = [c.get('tenantId')];
   
   if (type) { where += ' AND type = ?'; params.push(type); }
   if (status) { where += ' AND status = ?'; params.push(status); }
@@ -2141,8 +2192,8 @@ api.get('/financial/summary/dashboard', async (c) => {
   requirePermission(c, 'financial:read');
   const { date_from, date_to } = c.req.query();
   
-  let where = 'WHERE 1=1';
-  const params: (string | number)[] = [];
+  let where = 'WHERE tenant_id = ?';
+  const params: (string | number)[] = [c.get('tenantId')];
   if (date_from) { where += ' AND date >= ?'; params.push(date_from); }
   if (date_to) { where += ' AND date <= ?'; params.push(date_to); }
   
@@ -2176,10 +2227,10 @@ api.post('/financial', async (c) => {
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   await c.env.DB.prepare(`
-    INSERT INTO financial_records (id, type, description, amount, category, date, status, due_date, notes, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO financial_records (id, tenant_id, type, description, amount, category, date, status, due_date, notes, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).bind(
-    id, data.type ?? 'EXPENSE', data.description, Number(data.amount ?? 0),
+    id, c.get('tenantId'), data.type ?? 'EXPENSE', data.description, Number(data.amount ?? 0),
     data.category ?? 'Outros', data.date ?? now, data.status ?? 'PENDING',
     data.due_date ?? null, data.notes ?? null, now, now
   ).run();
@@ -2199,13 +2250,14 @@ api.patch('/financial/:id', async (c) => {
   fields.push('updated_at = ?');
   values.push(new Date().toISOString());
   values.push(c.req.param('id'));
-  await c.env.DB.prepare(`UPDATE financial_records SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
+  values.push(c.get('tenantId'));
+  await c.env.DB.prepare(`UPDATE financial_records SET ${fields.join(', ')} WHERE id = ? AND tenant_id = ?`).bind(...values).run();
   return c.json({ success: true });
 });
 
 api.delete('/financial/:id', async (c) => {
   requirePermission(c, 'financial:delete');
-  await c.env.DB.prepare('DELETE FROM financial_records WHERE id = ?').bind(c.req.param('id')).run();
+  await c.env.DB.prepare('DELETE FROM financial_records WHERE id = ? AND tenant_id = ?').bind(c.req.param('id'), c.get('tenantId')).run();
   return c.json({ success: true });
 });
 
@@ -2221,9 +2273,9 @@ api.get('/reports/sales-summary', async (c) => {
       SUM(subtotal) as total_subtotal,
       SUM(discount) as total_discount,
       AVG(total) as avg_ticket
-    FROM sales WHERE is_cancelled = 0
+    FROM sales WHERE tenant_id = ? AND is_cancelled = 0
   `;
-  const params: (string | number)[] = [];
+  const params: (string | number)[] = [c.get('tenantId')];
   
   if (date_from) { query += ' AND date >= ?'; params.push(date_from); }
   if (date_to) { query += ' AND date <= ?'; params.push(date_to); }
@@ -2251,8 +2303,8 @@ api.get('/reports/kardex', async (c) => {
   } = c.req.query();
 
   const allowedTypes = ['SALE', 'ADJUSTMENT', 'SUPPLY', 'BLEED', 'OPENING', 'CLOSING'];
-  const filters: string[] = [];
-  const params: (string | number)[] = [];
+  const filters: string[] = ['k.tenant_id = ?'];
+  const params: (string | number)[] = [c.get('tenantId')];
 
   if (product_id) {
     filters.push('k.product_id = ?');
@@ -2319,14 +2371,15 @@ api.get('/reports/kardex', async (c) => {
 // ---- Settings ----
 api.get('/settings', async (c) => {
   requirePermission(c, 'settings:read');
-  const settings = await c.env.DB.prepare('SELECT key, value FROM settings').all();
+  const settings = await c.env.DB.prepare('SELECT key, value FROM settings WHERE tenant_id = ?')
+    .bind(c.get('tenantId')).all();
   return c.json(Object.fromEntries(settings.results.map((s: any) => [s.key, JSON.parse(s.value)])));
 });
 
 api.get('/settings/:key', async (c) => {
   requirePermission(c, 'settings:read');
-  const row: any = await c.env.DB.prepare('SELECT value FROM settings WHERE key = ?')
-    .bind(c.req.param('key')).first();
+  const row: any = await c.env.DB.prepare('SELECT value FROM settings WHERE key = ? AND tenant_id = ?')
+    .bind(c.req.param('key'), c.get('tenantId')).first();
   if (!row) return c.json({ error: 'Configuração não encontrada' }, 404);
   return c.json({ key: c.req.param('key'), value: JSON.parse(row.value) });
 });
@@ -2337,14 +2390,15 @@ api.post('/settings/batch', async (c) => {
   if (!settings || typeof settings !== 'object') {
     return c.json({ error: 'Objeto "settings" é obrigatório' }, 400);
   }
+  const tenantId = c.get('tenantId');
   const now = new Date().toISOString();
-  const userId = c.get('user').id;
+  const userId = c.get('user').is_global ? null : c.get('user').id;
   for (const [key, value] of Object.entries(settings)) {
     await c.env.DB.prepare(`
-      INSERT INTO settings (key, value, updated_at, updated_by)
-      VALUES (?, ?, ?, ?)
-      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by
-    `).bind(key, JSON.stringify(value), now, userId).run();
+      INSERT INTO settings (id, tenant_id, key, value, updated_at, updated_by)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(tenant_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by
+    `).bind(crypto.randomUUID(), tenantId, key, JSON.stringify(value), now, userId).run();
   }
   return c.json({ success: true });
 });
@@ -2352,8 +2406,14 @@ api.post('/settings/batch', async (c) => {
 api.patch('/settings/:key', async (c) => {
   requirePermission(c, 'settings:update');
   const { value } = await c.req.json();
-  await c.env.DB.prepare('UPDATE settings SET value = ?, updated_at = ?, updated_by = ? WHERE key = ?')
-    .bind(JSON.stringify(value), new Date().toISOString(), c.get('user').id, c.req.param('key')).run();
+  const tenantId = c.get('tenantId');
+  const userId = c.get('user').is_global ? null : c.get('user').id;
+  const now = new Date().toISOString();
+  await c.env.DB.prepare(`
+    INSERT INTO settings (id, tenant_id, key, value, updated_at, updated_by)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(tenant_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by
+  `).bind(crypto.randomUUID(), tenantId, c.req.param('key'), JSON.stringify(value), now, userId).run();
   return c.json({ success: true });
 });
 
@@ -2362,8 +2422,9 @@ api.get('/pix/qrcode', async (c) => {
   requirePermission(c, 'sales:create');
   const { amount, tx_id } = c.req.query();
   
-  const paymentSettings = await c.env.DB.prepare('SELECT value FROM settings WHERE key = ?')
-    .bind('payment').first<{ value: string }>();
+  const tenantId = c.get('tenantId');
+  const paymentSettings = await c.env.DB.prepare('SELECT value FROM settings WHERE key = ? AND tenant_id = ?')
+    .bind('payment', tenantId).first<{ value: string }>();
   
   if (!paymentSettings?.value) {
     return c.json({ error: 'Configurações de pagamento não encontradas' }, 404);
@@ -2377,8 +2438,8 @@ api.get('/pix/qrcode', async (c) => {
     return c.json({ error: 'Chave PIX não configurada' }, 400);
   }
   
-  const companySettings = await c.env.DB.prepare('SELECT value FROM settings WHERE key = ?')
-    .bind('company').first<{ value: string }>();
+  const companySettings = await c.env.DB.prepare('SELECT value FROM settings WHERE key = ? AND tenant_id = ?')
+    .bind('company', tenantId).first<{ value: string }>();
   
   let merchantName = 'PDV Master';
   let merchantCity = 'Cidade';
@@ -2417,8 +2478,8 @@ api.get('/audit', async (c) => {
   const safeLimit = Math.min(Math.max(parseInt(limit) || 50, 1), 200);
   const safeOffset = Math.max(parseInt(offset) || 0, 0);
 
-  let where = 'WHERE 1=1';
-  const params: (string | number)[] = [];
+  let where = 'WHERE tenant_id = ?';
+  const params: (string | number)[] = [c.get('tenantId')];
   if (action) {
     where += ' AND action LIKE ?';
     params.push(`%${action}%`);
@@ -2476,7 +2537,7 @@ api.post('/ai/business-analysis', async (c) => {
   // Placeholder - integração real com AI binding ou provedor externo
   const analysis = `Análise de negócio baseada em: "${String(prompt).slice(0, 100)}..."
   
-Resumo executivo: O sistema PDV Master possui ${(await c.env.DB.prepare('SELECT COUNT(*) as c FROM sales').first())?.c ?? 0} vendas registradas e ${(await c.env.DB.prepare('SELECT COUNT(*) as c FROM products').first())?.c ?? 0} produtos ativos.
+Resumo executivo: O sistema PDV Master possui ${(await c.env.DB.prepare('SELECT COUNT(*) as c FROM sales WHERE tenant_id = ?').bind(c.get('tenantId')).first())?.c ?? 0} vendas registradas e ${(await c.env.DB.prepare('SELECT COUNT(*) as c FROM products WHERE tenant_id = ? AND is_active = 1').bind(c.get('tenantId')).first())?.c ?? 0} produtos ativos.
 
 Recomendações:
 1. Monitore produtos com estoque baixo
@@ -2490,21 +2551,22 @@ Nota: Esta é uma resposta simulada. Integre com AI binding (c.env.AI) ou proved
 
 // ---- Fiscal (NFC-e via ACBr Monitor + LC 214/2025 + LC 235/2026) ----
 api.get('/fiscal/status', async (c) => {
-  const status = await new FiscalService(c.env).checkStatus();
+  const status = await new FiscalService({ ...c.env, tenantId: c.get('tenantId') }).checkStatus();
   return c.json(status);
 });
 
 api.post('/fiscal/emitir-nfce/:saleId', async (c) => {
   const saleId = c.req.param('saleId');
   const user = c.get('user');
-  const sale: any = await c.env.DB.prepare('SELECT operator_id FROM sales WHERE id = ?')
-    .bind(saleId).first();
+  const tenantId = c.get('tenantId');
+  const sale: any = await c.env.DB.prepare('SELECT operator_id FROM sales WHERE id = ? AND tenant_id = ?')
+    .bind(saleId, tenantId).first();
   if (!sale || (user.role !== 'ADMIN' && sale.operator_id !== user.id)) {
     return c.json({ success: false, message: 'Venda não encontrada' }, 404);
   }
 
   try {
-    const result = await new FiscalService(c.env).emitSaleNFCe(saleId);
+    const result = await new FiscalService({ ...c.env, tenantId }).emitSaleNFCe(saleId);
     const status = (result.httpStatus ?? (result.success ? 200 : 500)) as 200 | 404 | 409 | 500;
     if (result.success) {
       return c.json({ success: true, accessKey: result.data?.chaveAcesso, message: result.message }, status);
@@ -2518,15 +2580,16 @@ api.post('/fiscal/emitir-nfce/:saleId', async (c) => {
 
 api.post('/fiscal/imprimir/:saleId', async (c) => {
   const user = c.get('user');
+  const tenantId = c.get('tenantId');
   const sale: any = await c.env.DB.prepare(
-    "SELECT fiscal_xml_path, operator_id FROM sales WHERE id = ? AND fiscal_status = 'AUTHORIZED'"
-  ).bind(c.req.param('saleId')).first();
+    "SELECT fiscal_xml_path, operator_id FROM sales WHERE id = ? AND tenant_id = ? AND fiscal_status = 'AUTHORIZED'"
+  ).bind(c.req.param('saleId'), tenantId).first();
   if (!sale || (user.role !== 'ADMIN' && sale.operator_id !== user.id) || !sale.fiscal_xml_path) {
     return c.json({ error: 'XML da nota autorizada não encontrado para impressão.' }, 404);
   }
 
   try {
-    return c.json(await createAcbrService(c.env).imprimirDANFE(sale.fiscal_xml_path));
+    return c.json(await createAcbrService({ ...c.env, tenantId }).imprimirDANFE(sale.fiscal_xml_path));
   } catch (error: any) {
     return c.json({ success: false, message: error?.message ?? String(error) }, 500);
   }
@@ -2595,6 +2658,8 @@ app.route('/', legacyAuth);
 // Legacy register endpoints (alias to /cash-register)
 const legacyRegister = new Hono<{ Bindings: Env; Variables: AppContext }>();
 legacyRegister.use('*', authMiddleware);
+legacyRegister.use('*', tenantMiddleware as any);
+legacyRegister.use('*', injectTenantServices);
 
 legacyRegister.get('/register/current', async (c) => {
   const register = await c.get('cashRegister').getOpenRegisterByOperator(c.get('user').id);
@@ -2644,12 +2709,15 @@ app.route('/', legacyRegister);
 // Legacy finance alias
 const legacyFinance = new Hono<{ Bindings: Env; Variables: AppContext }>();
 legacyFinance.use('*', authMiddleware);
+legacyFinance.use('*', tenantMiddleware as any);
+legacyFinance.use('*', injectTenantServices);
 
 legacyFinance.get('/finance', async (c) => {
   requirePermission(c, 'financial:read');
   const { limit = '50', offset = '0', type, status, date_from, date_to } = c.req.query();
-  let where = 'WHERE 1=1';
-  const params: (string | number)[] = [];
+  const tenantId = c.get('tenantId');
+  let where = 'WHERE tenant_id = ?';
+  const params: (string | number)[] = [tenantId];
   if (type) { where += ' AND type = ?'; params.push(type); }
   if (status) { where += ' AND status = ?'; params.push(status); }
   if (date_from) { where += ' AND date >= ?'; params.push(date_from); }
@@ -2667,7 +2735,7 @@ legacyFinance.post('/finance', async (c) => {
   if (!data.description) return c.json({ error: 'Descrição é obrigatória' }, 400);
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
-  await c.env.DB.prepare(`INSERT INTO financial_records (id, type, description, amount, category, date, status, due_date, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(id, data.type ?? 'EXPENSE', data.description, Number(data.amount ?? 0), data.category ?? 'Outros', data.date ?? now, data.status ?? 'PENDING', data.due_date ?? null, data.notes ?? null, now, now).run();
+  await c.env.DB.prepare(`INSERT INTO financial_records (id, tenant_id, type, description, amount, category, date, status, due_date, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(id, c.get('tenantId'), data.type ?? 'EXPENSE', data.description, Number(data.amount ?? 0), data.category ?? 'Outros', data.date ?? now, data.status ?? 'PENDING', data.due_date ?? null, data.notes ?? null, now, now).run();
   return c.json({ id }, 201);
 });
 
@@ -2682,21 +2750,22 @@ legacyFinance.put('/finance/:id', async (c) => {
   fields.push('updated_at = ?');
   values.push(new Date().toISOString());
   values.push(c.req.param('id'));
-  await c.env.DB.prepare(`UPDATE financial_records SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
+  values.push(c.get('tenantId'));
+  await c.env.DB.prepare(`UPDATE financial_records SET ${fields.join(', ')} WHERE id = ? AND tenant_id = ?`).bind(...values).run();
   return c.json({ success: true });
 });
 
 legacyFinance.delete('/finance/:id', async (c) => {
   requirePermission(c, 'financial:delete');
-  await c.env.DB.prepare('DELETE FROM financial_records WHERE id = ?').bind(c.req.param('id')).run();
+  await c.env.DB.prepare('DELETE FROM financial_records WHERE id = ? AND tenant_id = ?').bind(c.req.param('id'), c.get('tenantId')).run();
   return c.json({ success: true });
 });
 
 legacyFinance.get('/finance/summary/dashboard', async (c) => {
   requirePermission(c, 'financial:read');
   const { date_from, date_to } = c.req.query();
-  let where = 'WHERE 1=1';
-  const params: (string | number)[] = [];
+  let where = 'WHERE tenant_id = ?';
+  const params: (string | number)[] = [c.get('tenantId')];
   if (date_from) { where += ' AND date >= ?'; params.push(date_from); }
   if (date_to) { where += ' AND date <= ?'; params.push(date_to); }
   const [incomeRow, expenseRow, pendingRow, overdueRow] = await Promise.all([
@@ -2713,6 +2782,8 @@ app.route('/', legacyFinance);
 // Legacy products (POST, PUT)
 const legacyProducts = new Hono<{ Bindings: Env; Variables: AppContext }>();
 legacyProducts.use('*', authMiddleware);
+legacyProducts.use('*', tenantMiddleware as any);
+legacyProducts.use('*', injectTenantServices);
 
 legacyProducts.post('/products', async (c) => {
   requirePermission(c, 'products:create');
@@ -2722,7 +2793,7 @@ legacyProducts.post('/products', async (c) => {
   if (!validation.ok) return c.json({ error: validation.error }, 400);
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
-  const insertData: Record<string, any> = { id, created_at: now, updated_at: now, created_by: c.get('user').id };
+  const insertData: Record<string, any> = { id, tenant_id: c.get('tenantId'), created_at: now, updated_at: now, created_by: c.get('user').is_global ? null : c.get('user').id };
   for (const key of PRODUCT_ALLOWED_FIELDS) { if (data[key] !== undefined) insertData[key] = data[key]; }
   insertData.stock ??= 0; insertData.min_stock ??= 0; insertData.origin ??= '0'; insertData.unit ??= 'UN'; insertData.is_active = insertData.is_active ?? 1;
   const cols = Object.keys(insertData);
@@ -2746,7 +2817,8 @@ legacyProducts.put('/products/:id', async (c) => {
   fields.push('updated_at = ?');
   values.push(now);
   values.push(c.req.param('id'));
-  await c.env.DB.prepare(`UPDATE products SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
+  values.push(c.get('tenantId'));
+  await c.env.DB.prepare(`UPDATE products SET ${fields.join(', ')} WHERE id = ? AND tenant_id = ?`).bind(...values).run();
   return c.json({ success: true });
 });
 
@@ -2755,6 +2827,8 @@ app.route('/', legacyProducts);
 // Legacy customers (POST, PUT)
 const legacyCustomers = new Hono<{ Bindings: Env; Variables: AppContext }>();
 legacyCustomers.use('*', authMiddleware);
+legacyCustomers.use('*', tenantMiddleware as any);
+legacyCustomers.use('*', injectTenantServices);
 
 legacyCustomers.post('/customers', async (c) => {
   requirePermission(c, 'customers:create');
@@ -2762,7 +2836,7 @@ legacyCustomers.post('/customers', async (c) => {
   if (!data.name) return c.json({ error: 'Nome é obrigatório' }, 400);
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
-  await c.env.DB.prepare(`INSERT INTO customers (id, name, document, email, phone, address, credit_limit, current_debt, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)`).bind(id, data.name, data.document ?? null, data.email ?? null, data.phone ?? null, data.address ?? null, Number(data.credit_limit ?? 0), now, now).run();
+  await c.env.DB.prepare(`INSERT INTO customers (id, tenant_id, name, document, email, phone, address, credit_limit, current_debt, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)`).bind(id, c.get('tenantId'), data.name, data.document ?? null, data.email ?? null, data.phone ?? null, data.address ?? null, Number(data.credit_limit ?? 0), now, now).run();
   return c.json({ id }, 201);
 });
 
@@ -2779,25 +2853,51 @@ legacyCustomers.put('/customers/:id', async (c) => {
   fields.push('updated_at = ?');
   values.push(new Date().toISOString());
   values.push(c.req.param('id'));
-  await c.env.DB.prepare(`UPDATE customers SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
+  values.push(c.get('tenantId'));
+  await c.env.DB.prepare(`UPDATE customers SET ${fields.join(', ')} WHERE id = ? AND tenant_id = ?`).bind(...values).run();
   return c.json({ success: true });
+});
+
+legacyCustomers.get('/customers', async (c) => {
+  requirePermission(c, 'customers:read');
+  const { limit = '50', offset = '0', search } = c.req.query();
+  const tenantId = c.get('tenantId');
+  let query = 'SELECT * FROM customers WHERE tenant_id = ? AND is_active = 1';
+  const params: (string | number)[] = [tenantId];
+  let countQuery = 'SELECT COUNT(*) as total FROM customers WHERE tenant_id = ? AND is_active = 1';
+  const countParams: (string | number)[] = [tenantId];
+  if (search) {
+    query += ' AND (name LIKE ? OR document LIKE ? OR email LIKE ?)';
+    countQuery += ' AND (name LIKE ? OR document LIKE ? OR email LIKE ?)';
+    const term = `%${search}%`;
+    params.push(term, term, term);
+    countParams.push(term, term, term);
+  }
+  query += ' ORDER BY name LIMIT ? OFFSET ?';
+  params.push(parseInt(limit), parseInt(offset));
+  const rows = await c.env.DB.prepare(query).bind(...params).all();
+  const countRow: any = await c.env.DB.prepare(countQuery).bind(...countParams).first();
+  return c.json({ results: rows.results, total: Number(countRow?.total ?? 0) });
 });
 
 // Accept active=true/false for products list
 const legacyProductsList = new Hono<{ Bindings: Env; Variables: AppContext }>();
 legacyProductsList.use('*', authMiddleware);
+legacyProductsList.use('*', tenantMiddleware as any);
+legacyProductsList.use('*', injectTenantServices);
 legacyProductsList.get('/products', async (c) => {
   requirePermission(c, 'products:read');
+  const tenantId = c.get('tenantId');
   const { limit = '50', offset = '0', active = '1', search } = c.req.query();
   let activeParam = active;
   if (active === 'true') activeParam = '1';
   else if (active === 'false') activeParam = '0';
-  let query = 'SELECT * FROM products WHERE is_active = ?';
-  const params: (string | number)[] = [parseInt(activeParam)];
+  let query = 'SELECT * FROM products WHERE tenant_id = ? AND is_active = ?';
+  const params: (string | number)[] = [tenantId, parseInt(activeParam)];
   if (search) { query += ' AND (name LIKE ? OR code LIKE ? OR description LIKE ?)'; const term = `%${search}%`; params.push(term, term, term); }
   query += ' ORDER BY name LIMIT ? OFFSET ?';
-  let countQuery = 'SELECT COUNT(*) as total FROM products WHERE is_active = ?';
-  const countParams: (string | number)[] = [parseInt(activeParam)];
+  let countQuery = 'SELECT COUNT(*) as total FROM products WHERE tenant_id = ? AND is_active = ?';
+  const countParams: (string | number)[] = [tenantId, parseInt(activeParam)];
   if (search) { countQuery += ' AND (name LIKE ? OR code LIKE ? OR description LIKE ?)'; const term = `%${search}%`; countParams.push(term, term, term); }
   params.push(parseInt(limit), parseInt(offset));
   const results = await c.env.DB.prepare(query).bind(...params).all();
@@ -2806,8 +2906,442 @@ legacyProductsList.get('/products', async (c) => {
 });
 
 app.route('/', legacyProductsList);
-legacyCustomers.get('/customers', async (c) => { return c.json({ results: [], total: 0 }); }); // placeholder to register route
 app.route('/', legacyCustomers);
+
+// ============================================================================
+// TENANT MANAGEMENT ROUTES (Global Admin only)
+// ============================================================================
+
+const tenantRoutes = new Hono<{ Bindings: Env; Variables: AppContext }>();
+// Escopo restrito a /api/tenants/* para não interceptar as demais rotas /api (montadas em seguida)
+tenantRoutes.use('/tenants', authMiddleware as any);
+tenantRoutes.use('/tenants/*', authMiddleware as any);
+tenantRoutes.use('/tenants', async (c, next) => {
+  const user = c.get('user');
+  if (!user.is_global || user.role !== 'SUPER_ADMIN') {
+    return c.json({ error: 'Acesso restrito a SUPER_ADMIN global' }, 403);
+  }
+  await next();
+});
+tenantRoutes.use('/tenants/*', async (c, next) => {
+  const user = c.get('user');
+  if (!user.is_global || user.role !== 'SUPER_ADMIN') {
+    return c.json({ error: 'Acesso restrito a SUPER_ADMIN global' }, 403);
+  }
+  await next();
+});
+
+// List all tenants
+tenantRoutes.get('/tenants', async (c) => {
+  const { limit = '50', offset = '0', status, search } = c.req.query();
+  let where = 'WHERE 1=1';
+  const params: (string | number)[] = [];
+  if (status) { where += ' AND status = ?'; params.push(status); }
+  if (search) {
+    where += ' AND (corporate_name LIKE ? OR fantasy_name LIKE ? OR cnpj LIKE ? OR slug LIKE ?)';
+    const term = `%${search}%`;
+    params.push(term, term, term, term);
+  }
+  const safeLimit = Math.min(Math.max(parseInt(limit) || 50, 1), 200);
+  const safeOffset = Math.max(parseInt(offset) || 0, 0);
+  const rows = await c.env.MASTER_DB.prepare(
+    `SELECT * FROM tenants ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`
+  ).bind(...params, safeLimit, safeOffset).all();
+  const countRow = await c.env.MASTER_DB.prepare(
+    `SELECT COUNT(*) as total FROM tenants ${where}`
+  ).bind(...params).first();
+  return c.json({ results: rows.results, total: Number(countRow?.total ?? 0) });
+});
+
+// List global users available for tenant assignment (must be before /tenants/:identifier)
+tenantRoutes.get('/tenants/global-users', async (c) => {
+  const rows = await c.env.MASTER_DB.prepare(
+    'SELECT id, name, email, role, is_active FROM global_users ORDER BY name'
+  ).all();
+  return c.json({ results: rows.results });
+});
+
+// Get tenant by ID or slug
+tenantRoutes.get('/tenants/:identifier', async (c) => {
+  const identifier = c.req.param('identifier');
+  const tenant = await c.env.MASTER_DB.prepare(
+    `SELECT * FROM tenants WHERE id = ? OR slug = ?`
+  ).bind(identifier, identifier).first();
+  if (!tenant) return c.json({ error: 'Tenant não encontrado' }, 404);
+  return c.json(tenant);
+});
+
+// Create new tenant
+tenantRoutes.post('/tenants', async (c) => {
+  let createdTenantId: string | null = null;
+  try {
+    const body = await c.req.json();
+    const {
+      slug, corporate_name, fantasy_name, cnpj, ie, im, tax_regime,
+      address, city, state, postal_code, phone, email,
+      logo_url, primary_color, receipt_footer,
+      fiscal_environment, nfe_series, nfce_series, csc_id, csc_token,
+      acbr_host, acbr_port, pix_key, pix_key_type,
+      plan, trial_days, max_users, max_products, max_registers,
+      admin_name, admin_email, admin_password
+    } = body;
+
+    if (!slug || !corporate_name || !fantasy_name || !cnpj || !tax_regime || !address || !city || !state) {
+      return c.json({ error: 'Campos obrigatórios: slug, corporate_name, fantasy_name, cnpj, tax_regime, address, city, state' }, 400);
+    }
+    if (!admin_name || !admin_email || !admin_password) {
+      return c.json({ error: 'Usuário admin obrigatório: admin_name, admin_email, admin_password' }, 400);
+    }
+    if (admin_password.length < 6) return c.json({ error: 'Senha do admin deve ter pelo menos 6 caracteres' }, 400);
+
+    const validPlans = ['TRIAL', 'STANDARD', 'PRO', 'ENTERPRISE'];
+    if (plan !== undefined && !validPlans.includes(plan)) {
+      return c.json({ error: `Plano inválido. Use: ${validPlans.join(', ')}` }, 400);
+    }
+    if (!['1', '2', '3', '4'].includes(String(tax_regime))) {
+      return c.json({ error: 'Regime tributário inválido (use 1 a 4)' }, 400);
+    }
+    if (pix_key_type && !['CPF', 'CNPJ', 'EMAIL', 'PHONE', 'RANDOM'].includes(pix_key_type)) {
+      return c.json({ error: 'pix_key_type inválido' }, 400);
+    }
+    if (fiscal_environment && !['1', '2'].includes(String(fiscal_environment))) {
+      return c.json({ error: 'fiscal_environment inválido (1=produção, 2=homologação)' }, 400);
+    }
+
+  // Optional columns have CHECK constraints (postal_code length 8, email pattern);
+  // store empty strings as NULL so omitting them never violates a CHECK.
+  const emptyToNull = (v: any) => (v === '' || v === undefined ? null : v);
+  const tenantId = `store-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  createdTenantId = tenantId;
+  const now = new Date().toISOString();
+  const trialDays = trial_days ?? 14;
+  const trialEndsAt = new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000).toISOString();
+  const dbName = `pdv-tenant-${slug}`;
+
+  // Check uniqueness
+  const existing = await c.env.MASTER_DB.prepare('SELECT id FROM tenants WHERE slug = ? OR cnpj = ?')
+    .bind(slug, cnpj.replace(/\D/g, '')).first();
+  if (existing) return c.json({ error: `Tenant com slug "${slug}" ou CNPJ já existe` }, 409);
+
+  const d1DatabaseId = `d1-${tenantId}`;
+  const d1DatabaseName = dbName;
+
+  // Insert tenant - exactly 39 columns matching table definition (cid 0-38)
+  await c.env.MASTER_DB.prepare(`
+    INSERT INTO tenants (
+      id, slug, corporate_name, fantasy_name, cnpj, ie, im, tax_regime,
+      address, city, state, postal_code, phone, email,
+      d1_database_id, d1_database_name, d1_migrations_dir,
+      logo_url, primary_color, receipt_footer,
+      fiscal_environment, nfe_series, nfce_series, csc_id, csc_token,
+      acbr_host, acbr_port, pix_key, pix_key_type,
+      status, plan, trial_ends_at,
+      max_users, max_products, max_registers,
+      created_at, updated_at, created_by, updated_by
+    ) VALUES (
+      ?, ?, ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, ?,
+      ?, ?, ?,
+      ?, ?, ?,
+      ?, ?, ?, ?, ?,
+      ?, ?, ?, ?,
+      ?, ?, ?,
+      ?, ?, ?,
+      ?, ?, ?, ?
+    )
+  `).bind(
+    tenantId,
+    slug,
+    corporate_name,
+    fantasy_name,
+    cnpj.replace(/\D/g, ''),
+    emptyToNull(ie),
+    emptyToNull(im),
+    tax_regime,
+    address,
+    city,
+    state,
+    emptyToNull(postal_code),
+    emptyToNull(phone),
+    emptyToNull(email),
+    `d1-${tenantId}`,
+    `pdv-tenant-${slug}`,
+    'migrations/tenant',
+    emptyToNull(logo_url),
+    primary_color || '#2563eb',
+    emptyToNull(receipt_footer),
+    fiscal_environment ?? '2',
+    nfe_series ?? 1,
+    nfce_series ?? 1,
+    emptyToNull(csc_id),
+    emptyToNull(csc_token),
+    emptyToNull(acbr_host),
+    acbr_port || 3434,
+    emptyToNull(pix_key),
+    emptyToNull(pix_key_type),
+    'PENDING_SETUP',
+    plan ?? 'TRIAL',
+    trialEndsAt,
+    max_users ?? 10,
+    max_products ?? 5000,
+    max_registers ?? 5,
+    now,
+    now,
+    c.get('user').id,
+    c.get('user').id
+  ).run();
+
+  // Create the tenant admin user, scoped by tenant_id in the shared database.
+  // (Physical per-tenant D1 provisioning is manual/async for now.)
+  const adminEmail = String(admin_email).trim().toLowerCase();
+  const existingAdmin: any = await c.env.DB.prepare('SELECT id FROM users WHERE lower(email) = ?').bind(adminEmail).first();
+  if (existingAdmin) {
+    // Roll back the master rows created above so the operation is atomic from the client's view.
+    await c.env.MASTER_DB.batch([
+      c.env.MASTER_DB.prepare('DELETE FROM tenant_settings WHERE tenant_id = ?').bind(tenantId),
+      c.env.MASTER_DB.prepare('DELETE FROM subscriptions WHERE tenant_id = ?').bind(tenantId),
+      c.env.MASTER_DB.prepare('DELETE FROM tenant_user_assignments WHERE tenant_id = ?').bind(tenantId),
+      c.env.MASTER_DB.prepare('DELETE FROM tenants WHERE id = ?').bind(tenantId),
+    ]);
+    return c.json({ error: 'E-mail do admin já cadastrado' }, 409);
+  }
+
+  const adminUserId = crypto.randomUUID();
+  const adminPasswordHash = await hashPassword(admin_password);
+  await c.env.DB.prepare(`
+    INSERT INTO users (id, name, email, password_hash, role, is_active, must_change_password, token_version, created_at, updated_at, created_by, tenant_id)
+    VALUES (?, ?, ?, ?, 'ADMIN', 1, 1, 0, ?, ?, NULL, ?)
+  `).bind(adminUserId, String(admin_name).trim(), adminEmail, adminPasswordHash, now, now, tenantId).run();
+
+  // Assign creator as OWNER (somente o primeiro tenant vira o tenant padrão do usuário global)
+  const existingDefault: any = await c.env.MASTER_DB.prepare(
+    'SELECT 1 AS x FROM tenant_user_assignments WHERE global_user_id = ? AND is_default = 1 LIMIT 1'
+  ).bind(c.get('user').id).first();
+  await c.env.MASTER_DB.prepare(`
+    INSERT INTO tenant_user_assignments (id, tenant_id, global_user_id, tenant_role, is_default, assigned_at, assigned_by)
+    VALUES (?, ?, ?, 'OWNER', ?, ?, ?)
+  `).bind(crypto.randomUUID(), tenantId, c.get('user').id, existingDefault ? 0 : 1, now, c.get('user').id).run();
+
+  // Default tenant settings
+  await c.env.MASTER_DB.prepare(`
+    INSERT INTO tenant_settings (id, tenant_id, key, value, description, is_system, created_at, updated_at, created_by)
+    VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
+  `).bind(crypto.randomUUID(), tenantId, 'company', JSON.stringify({
+    corporateName: corporate_name, fantasyName: fantasy_name, cnpj: cnpj, ie,
+    taxRegime: tax_regime, address, city, state, postalCode: postal_code, phone
+  }), 'Dados da empresa', now, now, c.get('user').id).run();
+
+  await c.env.MASTER_DB.prepare(`
+    INSERT INTO tenant_settings (id, tenant_id, key, value, description, is_system, created_at, updated_at, created_by)
+    VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
+  `).bind(crypto.randomUUID(), tenantId, 'fiscal', JSON.stringify({
+    environment: fiscal_environment ?? '2', nfeSeries: nfe_series ?? 1,
+    nfceSeries: nfce_series ?? 1, cscId: csc_id, cscToken: csc_token
+  }), 'Configurações fiscais', now, now, c.get('user').id).run();
+
+  await c.env.MASTER_DB.prepare(`
+    INSERT INTO tenant_settings (id, tenant_id, key, value, description, is_system, created_at, updated_at, created_by)
+    VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
+  `).bind(crypto.randomUUID(), tenantId, 'payment', JSON.stringify({
+    pixKey: pix_key, pixKeyType: pix_key_type ?? 'CNPJ'
+  }), 'Configurações de pagamento', now, now, c.get('user').id).run();
+
+  await c.env.MASTER_DB.prepare(`
+    INSERT INTO tenant_settings (id, tenant_id, key, value, description, is_system, created_at, updated_at, created_by)
+    VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+  `).bind(crypto.randomUUID(), tenantId, 'system', JSON.stringify({ version: '1.0.0', syncEnabled: true, cacheEnabled: true }), 'Sistema', now, now, c.get('user').id).run();
+
+  // Subscription trial
+  await c.env.MASTER_DB.prepare(`
+    INSERT INTO subscriptions (id, tenant_id, plan, status, billing_cycle, price_cents, currency, current_period_start, current_period_end, trial_ends_at, provider)
+    VALUES (?, ?, ?, 'TRIALING', 'MONTHLY', 0, 'BRL', ?, ?, ?, 'MANUAL')
+  `).bind(crypto.randomUUID(), tenantId, plan ?? 'TRIAL', now, trialEndsAt, trialEndsAt).run();
+
+  // Audit log
+  const clientIp = c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown';
+  await c.env.MASTER_DB.prepare(`
+    INSERT INTO master_audit_logs (id, global_user_id, action, resource_type, resource_id, tenant_id, details, ip_address, user_agent, severity)
+    VALUES (?, ?, 'tenant_created', 'tenant', ?, ?, ?, ?, ?, 'INFO')
+  `).bind(
+    crypto.randomUUID(), c.get('user').id, tenantId, tenantId, JSON.stringify({ slug, cnpj }), clientIp, c.req.header('user-agent') || ''
+  ).run();
+
+  const tenant = await c.env.MASTER_DB.prepare('SELECT * FROM tenants WHERE id = ?').bind(tenantId).first();
+  return c.json({ tenant, adminUserId }, 201);
+    } catch (err) {
+      console.error('[Tenant POST] Error:', err);
+      if (createdTenantId) {
+        try {
+          await c.env.DB.prepare('DELETE FROM users WHERE tenant_id = ?').bind(createdTenantId).run();
+          await c.env.MASTER_DB.batch([
+            c.env.MASTER_DB.prepare('DELETE FROM tenant_settings WHERE tenant_id = ?').bind(createdTenantId),
+            c.env.MASTER_DB.prepare('DELETE FROM subscriptions WHERE tenant_id = ?').bind(createdTenantId),
+            c.env.MASTER_DB.prepare('DELETE FROM tenant_user_assignments WHERE tenant_id = ?').bind(createdTenantId),
+            c.env.MASTER_DB.prepare('DELETE FROM master_audit_logs WHERE tenant_id = ?').bind(createdTenantId),
+            c.env.MASTER_DB.prepare('DELETE FROM tenants WHERE id = ?').bind(createdTenantId),
+          ]);
+        } catch (cleanupErr) {
+          console.error('[Tenant POST] Cleanup failed:', cleanupErr);
+        }
+      }
+      return c.json({ error: 'Erro interno do servidor' }, 500);
+    }
+  });
+
+// Update tenant
+tenantRoutes.patch('/tenants/:id', async (c) => {
+  const id = c.req.param('id');
+  const body = await c.req.json();
+  const tenant = await c.env.MASTER_DB.prepare('SELECT * FROM tenants WHERE id = ?').bind(id).first();
+  if (!tenant) return c.json({ error: 'Tenant não encontrado' }, 404);
+
+  const fields: string[] = [];
+  const values: (string | number | null)[] = [];
+
+  const allowed = ['slug', 'corporate_name', 'fantasy_name', 'ie', 'im', 'tax_regime', 'address', 'city', 'state', 'postal_code', 'phone', 'email', 'logo_url', 'primary_color', 'receipt_footer', 'fiscal_environment', 'nfe_series', 'nfce_series', 'csc_id', 'csc_token', 'acbr_host', 'acbr_port', 'pix_key', 'pix_key_type', 'status', 'plan', 'max_users', 'max_products', 'max_registers'];
+  const nullableFields = new Set(['ie', 'im', 'postal_code', 'phone', 'email', 'logo_url', 'receipt_footer', 'csc_id', 'csc_token', 'acbr_host', 'pix_key', 'pix_key_type']);
+  for (const key of allowed) {
+    if (body[key] !== undefined) {
+      fields.push(`${key} = ?`);
+      values.push(nullableFields.has(key) && body[key] === '' ? null : body[key]);
+    }
+  }
+  if (fields.length === 0) return c.json({ success: true });
+
+  const enumChecks: Record<string, string[]> = {
+    status: ['ACTIVE', 'INACTIVE', 'SUSPENDED', 'PENDING_SETUP'],
+    plan: ['TRIAL', 'STANDARD', 'PRO', 'ENTERPRISE'],
+    tax_regime: ['1', '2', '3', '4'],
+    fiscal_environment: ['1', '2'],
+    pix_key_type: ['CPF', 'CNPJ', 'EMAIL', 'PHONE', 'RANDOM'],
+  };
+  for (const [key, allowedValues] of Object.entries(enumChecks)) {
+    if (body[key] !== undefined && !allowedValues.includes(String(body[key]))) {
+      return c.json({ error: `Valor inválido para ${key}. Use: ${allowedValues.join(', ')}` }, 400);
+    }
+  }
+
+  fields.push('updated_at = ?');
+  values.push(new Date().toISOString());
+  values.push(id);
+
+  try {
+    await c.env.MASTER_DB.prepare(`UPDATE tenants SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
+  } catch (err) {
+    console.error('[Tenant PATCH] Error:', err);
+    return c.json({ error: 'Não foi possível atualizar o tenant' }, 400);
+  }
+  const updated = await c.env.MASTER_DB.prepare('SELECT * FROM tenants WHERE id = ?').bind(id).first();
+  return c.json({ success: true, tenant: updated });
+});
+
+// Get tenant users
+tenantRoutes.get('/tenants/:id/users', async (c) => {
+  const id = c.req.param('id');
+  const rows = await c.env.MASTER_DB.prepare(`
+    SELECT tua.*, gu.name, gu.email, gu.role as global_role
+    FROM tenant_user_assignments tua
+    JOIN global_users gu ON gu.id = tua.global_user_id
+    WHERE tua.tenant_id = ?
+  `).bind(id).all();
+  return c.json({ results: rows.results });
+});
+
+// Assign user to tenant
+tenantRoutes.post('/tenants/:id/users', async (c) => {
+  const id = c.req.param('id');
+  const { global_user_id, tenant_role, is_default } = await c.req.json();
+  if (!global_user_id || !tenant_role) return c.json({ error: 'global_user_id e tenant_role obrigatórios' }, 400);
+  const allowedRoles = ['OWNER', 'ADMIN', 'MANAGER', 'CASHIER', 'VIEWER'];
+  if (!allowedRoles.includes(String(tenant_role))) {
+    return c.json({ error: `tenant_role inválido. Use: ${allowedRoles.join(', ')}` }, 400);
+  }
+  const [tenant, globalUser] = await Promise.all([
+    c.env.MASTER_DB.prepare('SELECT id FROM tenants WHERE id = ?').bind(id).first(),
+    c.env.MASTER_DB.prepare('SELECT id FROM global_users WHERE id = ?').bind(global_user_id).first(),
+  ]);
+  if (!tenant) return c.json({ error: 'Tenant não encontrado' }, 404);
+  if (!globalUser) return c.json({ error: 'Usuário global não encontrado' }, 404);
+
+  const now = new Date().toISOString();
+  await c.env.MASTER_DB.prepare(`
+    INSERT INTO tenant_user_assignments (id, tenant_id, global_user_id, tenant_role, is_default, assigned_at, assigned_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(tenant_id, global_user_id) DO UPDATE SET tenant_role = excluded.tenant_role, is_default = excluded.is_default, assigned_at = excluded.assigned_at, assigned_by = excluded.assigned_by
+  `).bind(crypto.randomUUID(), id, global_user_id, tenant_role, is_default ? 1 : 0, now, c.get('user').id).run();
+
+  return c.json({ success: true });
+});
+
+// Remove user from tenant
+tenantRoutes.delete('/tenants/:id/users/:globalUserId', async (c) => {
+  const id = c.req.param('id');
+  const globalUserId = c.req.param('globalUserId');
+  await c.env.MASTER_DB.prepare('DELETE FROM tenant_user_assignments WHERE tenant_id = ? AND global_user_id = ?').bind(id, globalUserId).run();
+  return c.json({ success: true });
+});
+
+// Get tenant settings
+tenantRoutes.get('/tenants/:id/settings', async (c) => {
+  const id = c.req.param('id');
+  const rows = await c.env.MASTER_DB.prepare('SELECT key, value FROM tenant_settings WHERE tenant_id = ?').bind(id).all();
+  const result: Record<string, any> = {};
+  for (const row of rows.results) {
+    try { result[row.key] = JSON.parse(row.value); } catch { result[row.key] = row.value; }
+  }
+  return c.json(result);
+});
+
+// Update tenant setting
+tenantRoutes.patch('/tenants/:id/settings/:key', async (c) => {
+  const id = c.req.param('id');
+  const key = c.req.param('key');
+  const { value } = await c.req.json();
+  const now = new Date().toISOString();
+  await c.env.MASTER_DB.prepare(`
+    INSERT INTO tenant_settings (id, tenant_id, key, value, updated_at, updated_by)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(tenant_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by
+  `).bind(crypto.randomUUID(), id, key, JSON.stringify(value), now, c.get('user').id).run();
+  return c.json({ success: true });
+});
+
+// Get tenant subscriptions
+tenantRoutes.get('/tenants/:id/subscriptions', async (c) => {
+  const id = c.req.param('id');
+  const rows = await c.env.MASTER_DB.prepare('SELECT * FROM subscriptions WHERE tenant_id = ? ORDER BY created_at DESC').bind(id).all();
+  return c.json({ results: rows.results });
+});
+
+// Get tenant invoices
+tenantRoutes.get('/tenants/:id/invoices', async (c) => {
+  const id = c.req.param('id');
+  const rows = await c.env.MASTER_DB.prepare('SELECT * FROM invoices WHERE tenant_id = ? ORDER BY created_at DESC').bind(id).all();
+  return c.json({ results: rows.results });
+});
+
+// Get tenant audit logs
+tenantRoutes.get('/tenants/:id/audit', async (c) => {
+  const id = c.req.param('id');
+  const { limit = '50', offset = '0' } = c.req.query();
+  const rows = await c.env.MASTER_DB.prepare(
+    `SELECT * FROM master_audit_logs WHERE tenant_id = ? ORDER BY timestamp DESC LIMIT ? OFFSET ?`
+  ).bind(id, parseInt(limit), parseInt(offset)).all();
+  const countRow = await c.env.MASTER_DB.prepare(`SELECT COUNT(*) as total FROM master_audit_logs WHERE tenant_id = ?`).bind(id).first();
+  return c.json({ results: rows.results, total: Number(countRow?.total ?? 0) });
+});
+
+// Delete tenant (soft delete)
+tenantRoutes.delete('/tenants/:id', async (c) => {
+  const id = c.req.param('id');
+  const tenant = await c.env.MASTER_DB.prepare('SELECT id FROM tenants WHERE id = ?').bind(id).first();
+  if (!tenant) return c.json({ error: 'Tenant n\u00e3o encontrado' }, 404);
+  await c.env.MASTER_DB.prepare('UPDATE tenants SET status = \'INACTIVE\', updated_at = ? WHERE id = ?')
+    .bind(new Date().toISOString(), id).run();
+  return c.json({ success: true });
+});
+
+app.route('/api', tenantRoutes);
 
 // ============================================================================
 // MAIN API ROUTES
@@ -2837,7 +3371,8 @@ export async function fiscalQueueConsumer(batch: MessageBatch<unknown>, env: Env
         continue;
       }
 
-      const service = new FiscalService(env);
+      const saleTenant: any = await env.DB.prepare('SELECT tenant_id FROM sales WHERE id = ?').bind(sale_id).first();
+      const service = new FiscalService({ ...env, tenantId: saleTenant?.tenant_id ?? 'tenant-default-001' });
 
       if (action === 'cancel') {
         const record: any = chave ? null : await service.getNFCeBySale(sale_id);

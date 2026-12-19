@@ -29,6 +29,7 @@ export interface AcbrEnv {
   DB: D1Database;
   ACBR_HOST?: string;
   ACBR_PORT?: string | number;
+  tenantId?: string;
 }
 
 interface StoredAcbrSettings {
@@ -53,17 +54,20 @@ export function resolveAcbrEndpoint(
 export class ACBrService {
   private db: D1Database;
   private fromEnv: { host?: string; port?: string | number };
+  private tenantId: string;
 
   constructor(env: AcbrEnv) {
     this.db = env.DB;
     this.fromEnv = { host: env.ACBR_HOST, port: env.ACBR_PORT };
+    this.tenantId = env.tenantId ?? 'tenant-default-001';
   }
 
   public async getSettings(): Promise<AcbrEndpoint> {
     let stored: StoredAcbrSettings | null = null;
     try {
       const row = await this.db
-        .prepare("SELECT value FROM settings WHERE key = 'acbr'")
+        .prepare("SELECT value FROM settings WHERE key = 'acbr' AND tenant_id = ?")
+        .bind(this.tenantId)
         .first<{ value: string }>();
       if (row?.value) {
         // D1 stores JSONB as TEXT; support either already-parsed or string JSON.

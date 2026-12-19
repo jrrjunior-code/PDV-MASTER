@@ -29,6 +29,12 @@
       "database_name": "pdv-master-prod",
       "database_id": "bcfc97c6-06f1-4281-9f29-e2add11b16bb",
       "migrations_dir": "migrations"
+    },
+    {
+      "binding": "MASTER_DB",
+      "database_name": "pdv-master-prod",
+      "database_id": "bcfc97c6-06f1-4281-9f29-e2add11b16bb",
+      "migrations_dir": "migrations"
     }
   ],
 

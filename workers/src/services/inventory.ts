@@ -3,9 +3,12 @@
  * 
  * No PG: trigger AFTER INSERT ON kardex → UPDATE products SET stock = balance_after
  * No D1: Transação atômica via db.batch() garantindo consistência
+ * 
+ * Multi-tenant: Todas as queries filtram por tenant_id
  */
 
 import { D1Database } from '@cloudflare/workers-types';
+import { withTenantWhere, withTenantInsert, withTenantUpdate, withTenantDelete } from './tenantAwareDb';
 
 export interface KardexEntry {
   product_id: string;
@@ -17,6 +20,7 @@ export interface KardexEntry {
   reference_doc?: string;
   description: string;
   operator_id?: string;
+  tenant_id?: string;  // Auto-preenchido pelo service
 }
 
 export interface ProductStockResult {
@@ -28,7 +32,14 @@ export interface ProductStockResult {
 }
 
 export class InventoryService {
-  constructor(private db: D1Database) {}
+  constructor(
+    private db: D1Database,
+    private tenantId: string
+  ) {}
+
+  private withTenant(sql: string): string {
+    return `WHERE tenant_id = '${this.tenantId}' AND ` + sql.replace(/^WHERE\s+/i, '');
+  }
 
   /**
    * Registra movimento de estoque + atualiza products.stock em uma única transação
@@ -37,11 +48,12 @@ export class InventoryService {
   async recordMovement(entry: KardexEntry): Promise<ProductStockResult> {
     const kardexId = crypto.randomUUID();
     const now = new Date().toISOString();
+    const tid = this.tenantId;
 
-    // 1. Busca estoque atual para validação
+    // 1. Busca estoque atual para validação (com tenant_id)
     const product = await this.db.prepare(
-      `SELECT id, stock FROM products WHERE id = ?`
-    ).bind(entry.product_id).first<{ id: string; stock: number }>();
+      `SELECT id, stock FROM products WHERE id = ? AND tenant_id = ?`
+    ).bind(entry.product_id, tid).first<{ id: string; stock: number }>();
 
     if (!product) {
       throw new Error(`Produto não encontrado: ${entry.product_id}`);
@@ -57,16 +69,15 @@ export class InventoryService {
 
     if (Math.abs(newStock - expectedStock) > 0.001) {
       console.warn(`[InventoryService] Inconsistência detectada: expected=${expectedStock}, got=${newStock}`);
-      // Não bloqueia — apenas loga; balance_after é fonte da verdade
     }
 
-    // 2. Transação atômica: INSERT kardex + UPDATE products
+    // 2. Transação atômica: INSERT kardex + UPDATE products (ambos com tenant_id)
     const results = await this.db.batch([
       this.db.prepare(`
-        INSERT INTO kardex (id, product_id, type, quantity, balance_after, sale_id, register_id, reference_doc, description, operator_id, date, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO kardex (id, tenant_id, product_id, type, quantity, balance_after, sale_id, register_id, reference_doc, description, operator_id, date, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).bind(
-        kardexId,
+        kardexId, tid,
         entry.product_id,
         entry.type,
         entry.quantity,
@@ -80,11 +91,10 @@ export class InventoryService {
         now
       ),
       this.db.prepare(`
-        UPDATE products SET stock = ?, updated_at = ? WHERE id = ?
-      `).bind(newStock, now, entry.product_id)
+        UPDATE products SET stock = ?, updated_at = ? WHERE id = ? AND tenant_id = ?
+      `).bind(newStock, now, entry.product_id, tid)
     ]);
 
-    // Verifica se ambos sucessaram
     if (results.some(r => !r.success)) {
       throw new Error('Falha ao registrar movimento de estoque');
     }
@@ -98,9 +108,6 @@ export class InventoryService {
     };
   }
 
-  /**
-   * Registra saída por venda (SALE) — decrementa estoque
-   */
   async recordSale(
     productId: string,
     quantity: number,
@@ -109,9 +116,10 @@ export class InventoryService {
     registerId: string,
     description: string
   ): Promise<ProductStockResult> {
+    const tid = this.tenantId;
     const product = await this.db.prepare(
-      `SELECT stock FROM products WHERE id = ?`
-    ).bind(productId).first<{ stock: number }>();
+      `SELECT stock FROM products WHERE id = ? AND tenant_id = ?`
+    ).bind(productId, tid).first<{ stock: number }>();
 
     if (!product) throw new Error(`Produto não encontrado: ${productId}`);
     if (product.stock < quantity) {
@@ -126,13 +134,11 @@ export class InventoryService {
       sale_id: saleId,
       register_id: registerId,
       description,
-      operator_id: operatorId
+      operator_id: operatorId,
+      tenant_id: tid
     });
   }
 
-  /**
-   * Registra entrada por suprimento (SUPPLY) — incrementa estoque
-   */
   async recordSupply(
     productId: string,
     quantity: number,
@@ -141,9 +147,10 @@ export class InventoryService {
     referenceDoc: string,
     description: string
   ): Promise<ProductStockResult> {
+    const tid = this.tenantId;
     const product = await this.db.prepare(
-      `SELECT stock FROM products WHERE id = ?`
-    ).bind(productId).first<{ stock: number }>();
+      `SELECT stock FROM products WHERE id = ? AND tenant_id = ?`
+    ).bind(productId, tid).first<{ stock: number }>();
 
     if (!product) throw new Error(`Produto não encontrado: ${productId}`);
 
@@ -155,27 +162,25 @@ export class InventoryService {
       register_id: registerId,
       reference_doc: referenceDoc,
       description,
-      operator_id: operatorId
+      operator_id: operatorId,
+      tenant_id: tid
     });
   }
 
-  /**
-   * Registra ajuste manual (ADJUSTMENT) — define estoque absoluto
-   */
   async recordAdjustment(
     productId: string,
     newStock: number,
     operatorId: string,
     description: string
   ): Promise<ProductStockResult> {
+    const tid = this.tenantId;
     const product = await this.db.prepare(
-      `SELECT stock FROM products WHERE id = ?`
-    ).bind(productId).first<{ stock: number }>();
+      `SELECT stock FROM products WHERE id = ? AND tenant_id = ?`
+    ).bind(productId, tid).first<{ stock: number }>();
 
     if (!product) throw new Error(`Produto não encontrado: ${productId}`);
 
     const quantity = newStock - product.stock;
-    const type = quantity >= 0 ? 'ADJUSTMENT' : 'ADJUSTMENT'; // Mesmo tipo, quantity pode ser negativo
 
     return this.recordMovement({
       product_id: productId,
@@ -183,22 +188,21 @@ export class InventoryService {
       quantity: Math.abs(quantity),
       balance_after: newStock,
       description,
-      operator_id: operatorId
+      operator_id: operatorId,
+      tenant_id: tid
     });
   }
 
-  /**
-   * Registra sangria (BLEED) — decrementa estoque (perda/quebra)
-   */
   async recordBleed(
     productId: string,
     quantity: number,
     operatorId: string,
     description: string
   ): Promise<ProductStockResult> {
+    const tid = this.tenantId;
     const product = await this.db.prepare(
-      `SELECT stock FROM products WHERE id = ?`
-    ).bind(productId).first<{ stock: number }>();
+      `SELECT stock FROM products WHERE id = ? AND tenant_id = ?`
+    ).bind(productId, tid).first<{ stock: number }>();
 
     if (!product) throw new Error(`Produto não encontrado: ${productId}`);
     if (product.stock < quantity) {
@@ -211,13 +215,11 @@ export class InventoryService {
       quantity,
       balance_after: product.stock - quantity,
       description,
-      operator_id: operatorId
+      operator_id: operatorId,
+      tenant_id: tid
     });
   }
 
-  /**
-   * Consulta histórico de movimentos (kardex) com paginação
-   */
   async getKardexHistory(
     productId: string,
     { limit = 50, offset = 0, type, startDate, endDate }: {
@@ -228,26 +230,18 @@ export class InventoryService {
       endDate?: string;
     } = {}
   ) {
+    const tid = this.tenantId;
     let query = `
       SELECT k.*, p.name as product_name, p.code as product_code
       FROM kardex k
-      JOIN products p ON k.product_id = p.id
-      WHERE k.product_id = ?
+      JOIN products p ON k.product_id = p.id AND p.tenant_id = k.tenant_id
+      WHERE k.product_id = ? AND k.tenant_id = ?
     `;
-    const params: (string | number)[] = [productId];
+    const params: (string | number)[] = [productId, this.tenantId];
 
-    if (type) {
-      query += ` AND k.type = ?`;
-      params.push(type);
-    }
-    if (startDate) {
-      query += ` AND k.date >= ?`;
-      params.push(startDate);
-    }
-    if (endDate) {
-      query += ` AND k.date <= ?`;
-      params.push(endDate);
-    }
+    if (type) { query += ` AND k.type = ?`; params.push(type); }
+    if (startDate) { query += ` AND k.date >= ?`; params.push(startDate); }
+    if (endDate) { query += ` AND k.date <= ?`; params.push(endDate); }
 
     query += ` ORDER BY k.date DESC, k.created_at DESC LIMIT ? OFFSET ?`;
     params.push(limit, offset);
@@ -255,28 +249,17 @@ export class InventoryService {
     return this.db.prepare(query).bind(...params).all();
   }
 
-  /**
-   * Consulta produtos com estoque baixo
-   */
   async getLowStockProducts(): Promise<Array<{
-    id: string;
-    code: string;
-    name: string;
-    stock: number;
-    min_stock: number;
-    unit: string;
+    id: string; code: string; name: string; stock: number; min_stock: number; unit: string;
   }>> {
     return this.db.prepare(`
       SELECT id, code, name, stock, min_stock, unit
       FROM products
-      WHERE is_active = 1 AND stock <= min_stock
+      WHERE is_active = 1 AND stock <= min_stock AND tenant_id = ?
       ORDER BY (stock - min_stock) ASC
-    `).all();
+    `).bind(this.tenantId).all();
   }
 
-  /**
-   * Consulta valor total do estoque (custo)
-   */
   async getInventoryValue(): Promise<{ total_cost: number; total_items: number; product_count: number }> {
     const result = await this.db.prepare(`
       SELECT 
@@ -284,8 +267,8 @@ export class InventoryService {
         SUM(stock) as total_items,
         COUNT(*) as product_count
       FROM products
-      WHERE is_active = 1
-    `).first<{ total_cost: number; total_items: number; product_count: number }>();
+      WHERE is_active = 1 AND tenant_id = ?
+    `).bind(this.tenantId).first<{ total_cost: number; total_items: number; product_count: number }>();
 
     return result ?? { total_cost: 0, total_items: 0, product_count: 0 };
   }

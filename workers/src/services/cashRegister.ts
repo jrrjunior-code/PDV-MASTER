@@ -3,6 +3,8 @@
  * 
  * No PG: trigger AFTER INSERT/DELETE ON cash_transactions → UPDATE cash_registers.current_balance
  * No D1: Transação atômica via db.batch() garantindo consistência
+ * 
+ * Multi-tenant: Todas as queries filtram por tenant_id
  */
 
 import { D1Database } from '@cloudflare/workers-types';
@@ -14,12 +16,14 @@ export interface CashTransactionInput {
   type: TransactionType;
   amount: number;
   description: string;
-  reference_id?: string; // Sale ID or adjustment ref
+  reference_id?: string;
   operator_id: string;
+  tenant_id?: string;
 }
 
 export interface CashRegisterState {
   id: string;
+  tenant_id: string;
   status: 'OPEN' | 'CLOSED' | 'COUNTING';
   opened_at: string | null;
   operator_id: string;
@@ -41,178 +45,95 @@ export interface TransactionSummary {
 }
 
 export class CashRegisterService {
-  constructor(private db: D1Database) {}
+  constructor(
+    private db: D1Database,
+    private tenantId: string
+  ) {}
 
-  /**
-   * Abre um novo caixa
-   */
+  private tid() { return this.tenantId; }
+
+  private calculateDelta(type: TransactionType, amount: number): number {
+    switch (type) {
+      case 'SALE': case 'SUPPLY': case 'OPENING': return amount;
+      case 'BLEED': return -amount;
+      case 'CLOSING': return 0;
+      case 'ADJUSTMENT': return amount;
+      default: return 0;
+    }
+  }
+
   async openRegister(
     operatorId: string,
     openingBalance: number,
     description: string = 'Abertura de caixa'
   ): Promise<{ register_id: string; transaction_id: string }> {
+    const tid = this.tid();
     const registerId = crypto.randomUUID();
     const transactionId = crypto.randomUUID();
     const now = new Date().toISOString();
 
     const results = await this.db.batch([
-      // 1. Cria registro do caixa
       this.db.prepare(`
-        INSERT INTO cash_registers (id, status, opened_at, operator_id, opening_balance, current_balance, created_at)
-        VALUES (?, 'OPEN', ?, ?, ?, ?, ?)
-      `).bind(registerId, now, operatorId, openingBalance, openingBalance, now),
+        INSERT INTO cash_registers (id, tenant_id, status, opened_at, operator_id, opening_balance, current_balance, created_at)
+        VALUES (?, ?, 'OPEN', ?, ?, ?, ?, ?)
+      `).bind(registerId, this.tid(), now, operatorId, openingBalance, openingBalance, now),
 
-      // 2. Registra transação de abertura
       this.db.prepare(`
-        INSERT INTO cash_transactions (id, register_id, type, amount, description, operator_id, date, created_at)
-        VALUES (?, ?, 'OPENING', ?, ?, ?, ?, ?)
-      `).bind(transactionId, registerId, openingBalance, description, operatorId, now, now)
+        INSERT INTO cash_transactions (id, tenant_id, register_id, type, amount, description, operator_id, date, created_at)
+        VALUES (?, ?, ?, 'OPENING', ?, ?, ?, ?, ?)
+      `).bind(transactionId, tid, registerId, openingBalance, description, operatorId, now, now)
     ]);
 
-    if (results.some(r => !r.success)) {
-      throw new Error('Falha ao abrir caixa');
-    }
-
+    if (results.some(r => !r.success)) throw new Error('Falha ao abrir caixa');
     return { register_id: registerId, transaction_id: transactionId };
   }
 
-  /**
-   * Registra transação de caixa (venda, suprimento, sangria, ajuste)
-   * Substitui: trigger cash_transactions_balance_update (PG)
-   */
   async recordTransaction(input: CashTransactionInput): Promise<{ transaction_id: string; new_balance: number }> {
+    const tid = this.tid();
     const transactionId = crypto.randomUUID();
     const now = new Date().toISOString();
-
-    // Calcula delta no balance baseado no tipo
     const delta = this.calculateDelta(input.type, input.amount);
 
     const results = await this.db.batch([
-      // 1. Insere transação
       this.db.prepare(`
-        INSERT INTO cash_transactions (id, register_id, type, amount, description, reference_id, operator_id, date, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).bind(
-        transactionId,
-        input.register_id,
-        input.type,
-        input.amount,
-        input.description,
-        input.reference_id ?? null,
-        input.operator_id,
-        now,
-        now
-      ),
+        INSERT INTO cash_transactions (id, tenant_id, register_id, type, amount, description, reference_id, operator_id, date, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(transactionId, tid, input.register_id, input.type, input.amount, input.description, input.reference_id ?? null, input.operator_id, now, now),
 
-      // 2. Atualiza saldo do caixa
       this.db.prepare(`
-        UPDATE cash_registers 
-        SET current_balance = current_balance + ?
-        WHERE id = ?
-      `).bind(delta, input.register_id)
+        UPDATE cash_registers SET current_balance = current_balance + ? WHERE id = ? AND tenant_id = ?
+      `).bind(delta, input.register_id, tid)
     ]);
 
-    if (results.some(r => !r.success)) {
-      throw new Error('Falha ao registrar transação de caixa');
-    }
+    if (results.some(r => !r.success)) throw new Error('Falha ao registrar transação de caixa');
 
-    // Busca novo saldo
     const register = await this.db.prepare(
-      `SELECT current_balance FROM cash_registers WHERE id = ?`
-    ).bind(input.register_id).first<{ current_balance: number }>();
+      `SELECT current_balance FROM cash_registers WHERE id = ? AND tenant_id = ?`
+    ).bind(input.register_id, tid).first<{ current_balance: number }>();
 
-    return {
-      transaction_id: transactionId,
-      new_balance: register?.current_balance ?? 0
-    };
+    return { transaction_id: transactionId, new_balance: register?.current_balance ?? 0 };
   }
 
-  /**
-   * Registra venda (SALE) — delega para recordTransaction
-   */
-  async recordSale(
-    registerId: string,
-    amount: number,
-    saleId: string,
-    operatorId: string,
-    description: string = 'Venda'
-  ) {
-    return this.recordTransaction({
-      register_id: registerId,
-      type: 'SALE',
-      amount,
-      description,
-      reference_id: saleId,
-      operator_id: operatorId
-    });
+  async recordSale(registerId: string, amount: number, saleId: string, operatorId: string, description: string = 'Venda') {
+    return this.recordTransaction({ register_id: registerId, type: 'SALE', amount, description, reference_id: saleId, operator_id: operatorId, tenant_id: this.tid() });
   }
 
-  /**
-   * Registra suprimento (SUPPLY) — entrada de dinheiro
-   */
-  async recordSupply(
-    registerId: string,
-    amount: number,
-    operatorId: string,
-    description: string = 'Suprimento'
-  ) {
-    return this.recordTransaction({
-      register_id: registerId,
-      type: 'SUPPLY',
-      amount,
-      description,
-      operator_id: operatorId
-    });
+  async recordSupply(registerId: string, amount: number, operatorId: string, description: string = 'Suprimento') {
+    return this.recordTransaction({ register_id: registerId, type: 'SUPPLY', amount, description, operator_id: operatorId, tenant_id: this.tid() });
   }
 
-  /**
-   * Registra sangria (BLEED) — saída de dinheiro
-   */
-  async recordBleed(
-    registerId: string,
-    amount: number,
-    operatorId: string,
-    description: string = 'Sangria'
-  ) {
-    return this.recordTransaction({
-      register_id: registerId,
-      type: 'BLEED',
-      amount,
-      description,
-      operator_id: operatorId
-    });
+  async recordBleed(registerId: string, amount: number, operatorId: string, description: string = 'Sangria') {
+    return this.recordTransaction({ register_id: registerId, type: 'BLEED', amount, description, operator_id: operatorId, tenant_id: this.tid() });
   }
 
-  /**
-   * Registra ajuste (ADJUSTMENT) — correção manual
-   */
-  async recordAdjustment(
-    registerId: string,
-    amount: number, // positivo = entrada, negativo = saída
-    operatorId: string,
-    description: string
-  ) {
-    return this.recordTransaction({
-      register_id: registerId,
-      type: 'ADJUSTMENT',
-      amount: Math.abs(amount),
-      description,
-      operator_id: operatorId
-    });
+  async recordAdjustment(registerId: string, amount: number, operatorId: string, description: string) {
+    return this.recordTransaction({ register_id: registerId, type: 'ADJUSTMENT', amount: Math.abs(amount), description, operator_id: operatorId, tenant_id: this.tid() });
   }
 
-  /**
-   * Fecha o caixa — contagem final
-   */
-  async closeRegister(
-    registerId: string,
-    operatorId: string,
-    userCounted: number,
-    description: string = 'Fechamento de caixa'
-  ): Promise<CashRegisterState> {
+  async closeRegister(registerId: string, operatorId: string, userCounted: number, description: string = 'Fechamento de caixa'): Promise<any> {
+    const tid = this.tid();
     const now = new Date().toISOString();
 
-    // Busca estado atual
     const register = await this.getRegisterState(registerId);
     if (!register) throw new Error('Caixa não encontrado');
     if (register.status !== 'OPEN') throw new Error('Caixa não está aberto');
@@ -220,191 +141,112 @@ export class CashRegisterService {
     const systemCalculated = register.current_balance;
     const difference = userCounted - systemCalculated;
 
-    // Registra transação de fechamento
     await this.recordTransaction({
-      register_id: registerId,
-      type: 'CLOSING',
-      amount: userCounted, // Valor contado pelo operador
-      description,
-      operator_id: operatorId
+      register_id: registerId, type: 'CLOSING', amount: userCounted, description, operator_id: operatorId, tenant_id: tid
     });
 
-    // Atualiza caixa para CLOSED
     await this.db.prepare(`
-      UPDATE cash_registers
-      SET status = 'CLOSED',
-          closed_at = ?,
-          final_count = ?,
-          system_calculated = ?,
-          user_counted = ?,
-          difference = ?
-      WHERE id = ?
-    `).bind(now, userCounted, systemCalculated, userCounted, difference, registerId).run();
+      UPDATE cash_registers SET status = 'CLOSED', closed_at = ?, final_count = ?, system_calculated = ?, user_counted = ?, difference = ?
+      WHERE id = ? AND tenant_id = ?
+    `).bind(now, userCounted, systemCalculated, userCounted, difference, registerId, tid).run();
 
-    return this.getRegisterState(registerId) as Promise<CashRegisterState>;
+    return this.getRegisterState(registerId);
   }
 
-  /**
-   * Reabre caixa para contagem (COUNTING status)
-   */
   async openForCounting(registerId: string, operatorId: string): Promise<void> {
-    await this.db.prepare(`
-      UPDATE cash_registers SET status = 'COUNTING' WHERE id = ? AND status = 'OPEN'
-    `).bind(registerId).run();
+    await this.db.prepare(`UPDATE cash_registers SET status = 'COUNTING' WHERE id = ? AND tenant_id = ? AND status = 'OPEN'`)
+      .bind(registerId, this.tid()).run();
   }
 
-  /**
-   * Cancela última transação (DELETE em cash_transactions + reversão balance)
-   * Substitui: trigger AFTER DELETE ON cash_transactions (PG)
-   */
   async cancelLastTransaction(registerId: string, operatorId: string): Promise<void> {
-    // Busca última transação não-cancelada
+    const tid = this.tid();
     const lastTx = await this.db.prepare(`
       SELECT id, type, amount FROM cash_transactions
-      WHERE register_id = ? AND type != 'OPENING' AND type != 'CLOSING'
+      WHERE register_id = ? AND tenant_id = ? AND type != 'OPENING' AND type != 'CLOSING'
       ORDER BY date DESC, created_at DESC LIMIT 1
-    `).bind(registerId).first<{ id: string; type: TransactionType; amount: number }>();
+    `).bind(registerId, tid).first<{ id: string; type: TransactionType; amount: number }>();
 
     if (!lastTx) throw new Error('Nenhuma transação para cancelar');
 
-    const delta = this.calculateDelta(lastTx.type, lastTx.amount) * -1; // Reverte
+    const delta = this.calculateDelta(lastTx.type, lastTx.amount) * -1;
 
     const results = await this.db.batch([
-      // 1. Deleta transação
-      this.db.prepare(`DELETE FROM cash_transactions WHERE id = ?`).bind(lastTx.id),
-      // 2. Reverte saldo
-      this.db.prepare(`
-        UPDATE cash_registers SET current_balance = current_balance + ? WHERE id = ?
-      `).bind(delta, registerId)
+      this.db.prepare(`DELETE FROM cash_transactions WHERE id = ? AND tenant_id = ?`).bind(lastTx.id, tid),
+      this.db.prepare(`UPDATE cash_registers SET current_balance = current_balance + ? WHERE id = ? AND tenant_id = ?`).bind(delta, registerId, tid)
     ]);
 
-    if (results.some(r => !r.success)) {
-      throw new Error('Falha ao cancelar transação');
-    }
+    if (results.some(r => !r.success)) throw new Error('Falha ao cancelar transação');
 
-    // Registra ajuste de cancelamento para auditoria
     await this.recordTransaction({
-      register_id: registerId,
-      type: 'ADJUSTMENT',
-      amount: lastTx.amount,
+      register_id: registerId, type: 'ADJUSTMENT', amount: lastTx.amount,
       description: `Cancelamento de ${lastTx.type} (tx: ${lastTx.id.slice(0,8)})`,
-      operator_id: operatorId
+      operator_id: operatorId, tenant_id: tid
     });
   }
 
-  /**
-   * Consulta estado atual do caixa
-   */
-  async getRegisterState(registerId: string): Promise<CashRegisterState | null> {
+  async getRegisterState(registerId: string): Promise<any | null> {
+    const tid = this.tid();
     const row = await this.db.prepare(`
       SELECT cr.*, u.name as operator_name
       FROM cash_registers cr
-      JOIN users u ON cr.operator_id = u.id
-      WHERE cr.id = ?
-    `).bind(registerId).first<CashRegisterState>();
-
+      JOIN users u ON cr.operator_id = u.id AND u.tenant_id = cr.tenant_id
+      WHERE cr.id = ? AND cr.tenant_id = ?
+    `).bind(registerId, tid).first<any>();
     return row ?? null;
   }
 
-  /**
-   * Consulta caixa aberto do operador
-   */
-  async getOpenRegisterByOperator(operatorId: string): Promise<CashRegisterState | null> {
+  async getOpenRegisterByOperator(operatorId: string): Promise<any | null> {
+    const tid = this.tid();
     const row = await this.db.prepare(`
       SELECT cr.*, u.name as operator_name
       FROM cash_registers cr
-      JOIN users u ON cr.operator_id = u.id
-      WHERE cr.operator_id = ? AND cr.status IN ('OPEN', 'COUNTING')
+      JOIN users u ON cr.operator_id = u.id AND u.tenant_id = cr.tenant_id
+      WHERE cr.operator_id = ? AND cr.tenant_id = ? AND cr.status IN ('OPEN', 'COUNTING')
       ORDER BY cr.opened_at DESC LIMIT 1
-    `).bind(operatorId).first<CashRegisterState>();
-
+    `).bind(operatorId, tid).first<any>();
     return row ?? null;
   }
 
-  /**
-   * Lista transações do caixa com paginação
-   */
-  async getTransactions(
-    registerId: string,
-    { limit = 50, offset = 0, type }: { limit?: number; offset?: number; type?: TransactionType } = {}
-  ) {
+  async getTransactions(registerId: string, { limit = 50, offset = 0, type }: { limit?: number; offset?: number; type?: string } = {}) {
+    const tid = this.tid();
     let query = `
       SELECT ct.*, u.name as operator_name
       FROM cash_transactions ct
-      JOIN users u ON ct.operator_id = u.id
-      WHERE ct.register_id = ?
+      JOIN users u ON ct.operator_id = u.id AND u.tenant_id = ct.tenant_id
+      WHERE ct.register_id = ? AND ct.tenant_id = ?
     `;
-    const params: (string | number)[] = [registerId];
+    const params: (string | number)[] = [registerId, this.tid()];
 
-    if (type) {
-      query += ` AND ct.type = ?`;
-      params.push(type);
-    }
-
+    if (type) { query += ` AND ct.type = ?`; params.push(type); }
     query += ` ORDER BY ct.date DESC, ct.created_at DESC LIMIT ? OFFSET ?`;
     params.push(limit, offset);
 
     return this.db.prepare(query).bind(...params).all();
   }
 
-  /**
-   * Resumo de transações por tipo (para fechamento)
-   */
-  async getTransactionSummary(registerId: string): Promise<TransactionSummary[]> {
+  async getTransactionSummary(registerId: string): Promise<any[]> {
     return this.db.prepare(`
       SELECT type, COUNT(*) as count, SUM(amount) as total_amount
       FROM cash_transactions
-      WHERE register_id = ?
-      GROUP BY type
-      ORDER BY type
-    `).bind(registerId).all<TransactionSummary>();
+      WHERE register_id = ? AND tenant_id = ?
+      GROUP BY type ORDER BY type
+    `).bind(registerId, this.tid()).all<any>();
   }
 
-  /**
-   * Calcula delta no saldo baseado no tipo de transação
-   * Replica lógica do trigger PG: apply_cash_transaction_balance()
-   */
-  private calculateDelta(type: TransactionType, amount: number): number {
-    switch (type) {
-      case 'SALE':
-      case 'SUPPLY':
-        return amount; // Entrada
-      case 'BLEED':
-        return -amount; // Saída
-      case 'OPENING':
-        return amount; // Saldo inicial
-      case 'CLOSING':
-        return 0; // Não altera saldo (apenas registra contagem)
-      case 'ADJUSTMENT':
-        return amount; // Positivo por convenção; sinal negativo via recordAdjustment
-      default:
-        return 0;
-    }
-  }
-
-  /**
-   * Valida integridade do caixa (soma transações = current_balance - opening_balance)
-   */
   async validateRegisterIntegrity(registerId: string): Promise<{ valid: boolean; expected: number; actual: number; difference: number }> {
+    const tid = this.tid();
     const register = await this.getRegisterState(registerId);
     if (!register) throw new Error('Caixa não encontrado');
 
     const sumResult = await this.db.prepare(`
-      SELECT 
-        SUM(CASE type WHEN 'SALE' THEN amount WHEN 'SUPPLY' THEN amount WHEN 'BLEED' THEN -amount ELSE 0 END) as net_movement
-      FROM cash_transactions
-      WHERE register_id = ? AND type NOT IN ('OPENING', 'CLOSING')
-    `).bind(registerId).first<{ net_movement: number }>();
+      SELECT SUM(CASE type WHEN 'SALE' THEN amount WHEN 'SUPPLY' THEN amount WHEN 'BLEED' THEN -amount ELSE 0 END) as net_movement
+      FROM cash_transactions WHERE register_id = ? AND tenant_id = ? AND type NOT IN ('OPENING', 'CLOSING')
+    `).bind(registerId, tid).first<{ net_movement: number }>();
 
     const expected = register.opening_balance + (sumResult?.net_movement ?? 0);
     const actual = register.current_balance;
     const difference = actual - expected;
 
-    return {
-      valid: Math.abs(difference) < 0.01,
-      expected,
-      actual,
-      difference
-    };
+    return { valid: Math.abs(difference) < 0.01, expected, actual, difference };
   }
 }
