@@ -2392,13 +2392,16 @@ api.get('/pos/config', async (c) => {
   const payment = map.payment ?? {};
   const fiscal = map.fiscal ?? {};
   const acbr = map.acbr ?? {};
-  const logoPath = typeof map.app_logo_path === 'string' ? map.app_logo_path : '';
+  const logoPath = typeof map.app_logo_path === 'string' ? map.app_logo_path : 
+                   (typeof map.company?.logo === 'string' ? map.company.logo : '');
   const origin = new URL(c.req.url).origin;
   const logoUrl = !logoPath
     ? null
     : /^https?:\/\//i.test(logoPath)
       ? logoPath
-      : `${origin}${logoPath.startsWith('/') ? '' : '/'}${logoPath}`;
+      : logoPath.startsWith('data:')  // base64 data URL fallback
+        ? logoPath
+        : `${origin}${logoPath.startsWith('/') ? '' : '/'}${logoPath}`;
 
   return c.json({
     company: {

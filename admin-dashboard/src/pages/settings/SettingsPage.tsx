@@ -144,17 +144,36 @@ export function SettingsPage() {
     setSaveStatus('idle');
   };
 
-  const handleFileChange = (field: string, file: File | null) => {
+  const handleFileChange = async (field: string, file: File | null) => {
     if (!file) return;
     if (file.size > 5 * 1024 * 1024) {
       toast({ title: 'Erro', message: 'Arquivo muito grande (máx. 5MB)', type: 'error' });
       return;
     }
+
+    // Logo: upload para R2 e salvar path em app_logo_path
+    if (field === 'logo') {
+      try {
+        const res = await apiHelpers.uploadFile(file);
+        const uploadPath = res.data?.path; // ex: "/uploads/file-xxx.png"
+        if (uploadPath) {
+          // Salva na chave raiz app_logo_path (lida pelo /pos/config)
+          await apiHelpers.updateSetting('app_logo_path', uploadPath);
+          setLogoPreview(res.data?.url);
+          toast({ title: 'Sucesso', message: 'Logo atualizada', type: 'success' });
+          queryClient.invalidateQueries({ queryKey: ['settings'] });
+        }
+      } catch (error: any) {
+        toast({ title: 'Erro', message: error.response?.data?.error || 'Falha no upload', type: 'error' });
+      }
+      return;
+    }
+
+    // Certificate: mantém base64
     const reader = new FileReader();
     reader.onload = (e) => {
       const base64 = e.target?.result as string;
       handleChange(field, base64);
-      if (field === 'logo') setLogoPreview(base64);
       if (field === 'certificate') setCertPreview(base64);
     };
     reader.readAsDataURL(file);
@@ -382,7 +401,10 @@ export function SettingsPage() {
 
                   {activeSection === 'company' && (
                     <div className="pt-4 border-t">
-                      <h3 className="text-lg font-medium text-gray-900 mb-4">Logo da Empresa</h3>
+                      <h3 className="text-lg font-medium text-gray-900 mb-4 flex items-center gap-2">
+                        Logo da Empresa
+                        <span className="text-xs text-gray-400">(salva no R2, usada no PDV)</span>
+                      </h3>
                       <div className="space-y-2">
                         <input
                           type="file"
@@ -391,9 +413,12 @@ export function SettingsPage() {
                           onChange={(e) => { const file = e.target.files?.[0] ?? null; handleFileChange('logo', file); }}
                         />
                         {logoPreview && (
-                          <img src={logoPreview} alt="Logo preview" className="max-h-24 max-w-48 rounded border" />
+                          <div className="flex items-center gap-3">
+                            <img src={logoPreview} alt="Logo preview" className="max-h-24 max-w-48 rounded border" />
+                            <span className="text-sm text-success-600">Logo atualizada — salva no PDV</span>
+                          </div>
                         )}
-                        {formData.logo && !logoPreview && (
+                        {!logoPreview && formData.logo && (
                           <div className="text-sm text-gray-500">Logo atual carregada</div>
                         )}
                       </div>
