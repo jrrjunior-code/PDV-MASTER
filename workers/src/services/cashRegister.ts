@@ -233,6 +233,46 @@ export class CashRegisterService {
     `).bind(registerId, this.tid()).all<any>();
   }
 
+  /**
+   * Resumo completo do caixa no formato esperado pelo frontend legado/POS:
+   * { register, transactions, totalSales }. `totalSales` soma todas as vendas
+   * do turno (todos os meios), enquanto `transactions` traz apenas movimentos
+   * de caixa (dinheiro).
+   */
+  async getRegisterSummary(registerId: string): Promise<{
+    register: any;
+    transactions: any[];
+    totalSales: number;
+  } | null> {
+    const tid = this.tid();
+    const register = await this.getRegisterState(registerId);
+    if (!register) return null;
+
+    const transactions = await this.db.prepare(`
+      SELECT ct.*, u.name as operator_name
+      FROM cash_transactions ct
+      LEFT JOIN users u ON ct.operator_id = u.id AND u.tenant_id = ct.tenant_id
+      WHERE ct.register_id = ? AND ct.tenant_id = ?
+      ORDER BY ct.date ASC, ct.created_at ASC
+    `).bind(registerId, tid).all<any>();
+
+    const salesTotal = await this.db.prepare(`
+      SELECT COALESCE(SUM(total), 0) as total
+      FROM sales
+      WHERE register_id = ? AND tenant_id = ? AND is_cancelled = 0
+    `).bind(registerId, tid).first<{ total: number }>();
+
+    return {
+      register: {
+        ...register,
+        openingBalance: Number(register.opening_balance ?? 0),
+        currentBalance: Number(register.current_balance ?? 0),
+      },
+      transactions: transactions.results ?? [],
+      totalSales: Number(salesTotal?.total ?? 0),
+    };
+  }
+
   async validateRegisterIntegrity(registerId: string): Promise<{ valid: boolean; expected: number; actual: number; difference: number }> {
     const tid = this.tid();
     const register = await this.getRegisterState(registerId);

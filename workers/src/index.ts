@@ -1318,7 +1318,8 @@ api.get('/cash-register/:id/transactions', async (c) => {
 
 api.get('/cash-register/:id/summary', async (c) => {
   requirePermission(c, 'cash_register:read');
-  const summary = await c.get('cashRegister').getTransactionSummary(c.req.param('id'));
+  const summary = await c.get('cashRegister').getRegisterSummary(c.req.param('id'));
+  if (!summary) return c.json({ error: 'Caixa não encontrado' }, 404);
   return c.json(summary);
 });
 
@@ -2376,6 +2377,48 @@ api.get('/settings', async (c) => {
   return c.json(Object.fromEntries(settings.results.map((s: any) => [s.key, JSON.parse(s.value)])));
 });
 
+// Configuração enxuta para o PDV (sem segredos fiscais).
+// Acessível a qualquer operador que pode registrar vendas (ADMIN/MANAGER/CASHIER).
+api.get('/pos/config', async (c) => {
+  requirePermission(c, 'sales:create');
+  const tenantId = c.get('tenantId');
+  const rows = await c.env.DB.prepare('SELECT key, value FROM settings WHERE tenant_id = ?')
+    .bind(tenantId).all<any>();
+  const map: Record<string, any> = {};
+  for (const row of rows.results ?? []) {
+    try { map[row.key] = JSON.parse(row.value); } catch { /* ignora valor inválido */ }
+  }
+  const company = map.company ?? {};
+  const payment = map.payment ?? {};
+  const fiscal = map.fiscal ?? {};
+  const acbr = map.acbr ?? {};
+  const logoPath = typeof map.app_logo_path === 'string' ? map.app_logo_path : '';
+  const origin = new URL(c.req.url).origin;
+  const logoUrl = !logoPath
+    ? null
+    : /^https?:\/\//i.test(logoPath)
+      ? logoPath
+      : `${origin}${logoPath.startsWith('/') ? '' : '/'}${logoPath}`;
+
+  return c.json({
+    company: {
+      corporateName: company.corporateName ?? '',
+      fantasyName: company.fantasyName ?? '',
+      cnpj: company.cnpj ?? '',
+      ie: company.ie ?? '',
+      address: company.address ?? '',
+      phone: company.phone ?? '',
+    },
+    fiscal: { environment: String(fiscal.environment ?? '2') },
+    payment: {
+      pixKey: payment.pixKey ?? '',
+      pixKeyType: payment.pixKeyType ?? '',
+    },
+    appearance: { logoUrl },
+    acbr: { enabled: acbr.enabled === true || acbr.enabled === 'true' },
+  });
+});
+
 api.get('/settings/:key', async (c) => {
   requirePermission(c, 'settings:read');
   const row: any = await c.env.DB.prepare('SELECT value FROM settings WHERE key = ? AND tenant_id = ?')
@@ -2700,7 +2743,8 @@ legacyRegister.get('/register/:id/transactions', async (c) => {
 });
 
 legacyRegister.get('/register/:id/summary', async (c) => {
-  const summary = await c.get('cashRegister').getTransactionSummary(c.req.param('id'));
+  const summary = await c.get('cashRegister').getRegisterSummary(c.req.param('id'));
+  if (!summary) return c.json({ error: 'Caixa não encontrado' }, 404);
   return c.json(summary);
 });
 

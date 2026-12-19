@@ -85,10 +85,10 @@ function App() {
             <Routes>
               <Route path="/login" element={<LoginPage />} />
               <Route path="/change-password" element={<ProtectedRoute><ChangePasswordPage /></ProtectedRoute>} />
+              <Route path="pos" element={<ProtectedRoute><PosPage /></ProtectedRoute>} />
               <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
                 <Route path="/" element={<RoleHome />} />
                 <Route path="dashboard" element={<StaffRoute><DashboardPage /></StaffRoute>} />
-                <Route path="pos" element={<PosPage />} />
                 <Route path="products" element={<StaffRoute><ProductsPage /></StaffRoute>} />
                 <Route path="etiquetas" element={<StaffRoute><LabelsPage /></StaffRoute>} />
                 <Route path="kardex" element={<StaffRoute><KardexPage /></StaffRoute>} />

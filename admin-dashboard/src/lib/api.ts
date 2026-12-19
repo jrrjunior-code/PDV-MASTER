@@ -216,6 +216,34 @@ export interface Settings {
   system: Record<string, unknown>;
 }
 
+export interface PosConfig {
+  company: {
+    corporateName?: string;
+    fantasyName?: string;
+    cnpj?: string;
+    ie?: string;
+    address?: string;
+    phone?: string;
+  };
+  fiscal: { environment?: string };
+  payment: { pixKey?: string; pixKeyType?: string };
+  appearance: { logoUrl?: string | null };
+  acbr: { enabled?: boolean };
+}
+
+export interface RegisterSummaryResponse {
+  register: {
+    id: string;
+    opening_balance?: number;
+    current_balance?: number;
+    openingBalance?: number;
+    currentBalance?: number;
+    [key: string]: unknown;
+  };
+  transactions: Transaction[];
+  totalSales: number;
+}
+
 export interface SalesSummary {
   total_sales: number;
   total_revenue: number;
@@ -312,7 +340,7 @@ export const apiHelpers = {
     api.post('/cash-register/close', { user_counted, description }),
   getTransactions: (registerId: string, params?: { limit?: number; offset?: number; type?: string }) =>
     api.get<{ results: Transaction[] }>(`/cash-register/${registerId}/transactions`, { params }),
-  getSummary: (registerId: string) => api.get<any>(`/cash-register/${registerId}/summary`),
+  getSummary: (registerId: string) => api.get<RegisterSummaryResponse>(`/cash-register/${registerId}/summary`),
   validateRegister: (registerId: string) => api.get(`/cash-register/${registerId}/validate`),
 
   // Admin cash register endpoints
@@ -346,6 +374,8 @@ export const apiHelpers = {
     offset?: number;
   }) =>
     api.get<{ results: KardexEntry[]; total: number; limit: number; offset: number }>('/reports/kardex', { params }),
+
+  getPosConfig: () => api.get<PosConfig>('/pos/config'),
 
   getSettings: () => api.get<Record<string, unknown>>('/settings'),
   getSetting: (key: string) => api.get<{ key: string; value: unknown }>(`/settings/${key}`),

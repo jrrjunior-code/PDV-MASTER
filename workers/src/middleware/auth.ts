@@ -122,7 +122,8 @@ const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     'sales:create',
     'products:read',
     'customers:read',
-    'cash_register:open', 'cash_register:close', 'cash_register:read'
+    'cash_register:open', 'cash_register:close', 'cash_register:read',
+    'cash_register:supply', 'cash_register:bleed'
   ]
 };
 

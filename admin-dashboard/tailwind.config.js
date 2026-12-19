@@ -4,6 +4,17 @@ export default {
     "./index.html",
     "./src/**/*.{js,ts,jsx,tsx}"
   ],
+  // Classes montadas em runtime no POS (template literals com ${color}).
+  safelist: [
+    {
+      pattern: /(bg|text|border|shadow)-(blue|slate|emerald|orange|purple|red)-(50|100|500|600|900)/,
+      greedy: true
+    },
+    ...['blue', 'slate', 'emerald', 'orange', 'purple', 'red'].flatMap((color) => [
+      `hover:border-${color}-500`,
+      `hover:shadow-${color}-100`
+    ])
+  ],
   theme: {
     extend: {
       colors: {
