@@ -1,15 +1,16 @@
 import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiHelpers } from '../../lib/api';
 import {
   Plus, Search, Edit, Trash2, X, Package, ChevronLeft, ChevronRight, Tag, BookOpen,
-  FileUp, FileText, Upload, ImageIcon, Download,
+  FileUp, FileText, Upload, ImageIcon, Download, RefreshCw,
 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import { useAuth } from '../../contexts/AuthContext';
 import { ProductImportModal } from './ProductImportModal';
 import { InvoiceEntryModal } from './InvoiceEntryModal';
+import { useLazyQuery } from '../../hooks/useLazyQuery';
 
 const UNITS = ['UN', 'KG', 'L', 'M'];
 const TAX_GROUPS = ['A', 'B', 'C'];
@@ -45,15 +46,18 @@ export function ProductsPage() {
   const [showImport, setShowImport] = useState(false);
   const [showInvoice, setShowInvoice] = useState(false);
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['products', search, page, pageSize],
-    queryFn: () =>
+  // Lazy query - só carrega quando trigger() é chamado
+  const { data, isPending, isError, error, trigger, isIdle } = useLazyQuery(
+    ['products', search, page, pageSize],
+    () =>
       apiHelpers.listProducts({
         search: search || undefined,
         limit: pageSize,
         offset: (page - 1) * pageSize,
-      }),
-  });
+      })
+  );
+
+
 
   const createMutation = useMutation({
     mutationFn: (data: any) => apiHelpers.createProduct(data),
@@ -68,8 +72,8 @@ export function ProductsPage() {
 
   const updateMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) => apiHelpers.updateProduct(id, data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['products'] });
+    onSuccess: async () => {
+      await trigger();
       toast({ title: 'Sucesso', message: 'Produto atualizado', type: 'success' });
     },
     onError: (error: any) =>
@@ -78,8 +82,8 @@ export function ProductsPage() {
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => apiHelpers.deleteProduct(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['products'] });
+    onSuccess: async () => {
+      await trigger();
       toast({ title: 'Sucesso', message: 'Produto desativado', type: 'success' });
     },
     onError: (error: any) =>
@@ -303,9 +307,28 @@ export function ProductsPage() {
 
       <div className="card">
         <div className="card-body p-0">
-          {isLoading ? (
+          {isIdle ? (
+            // Estado idle - mostra botão para carregar
+            <div className="p-8 text-center">
+              <Package className="w-16 h-16 text-gray-300 mx-auto mb-4" />
+              <h3 className="text-lg font-medium text-gray-900 mb-2">Dados não carregados</h3>
+              <p className="text-gray-500 mb-4">Clique em "Carregar" para buscar os produtos.</p>
+              <button
+                onClick={() => trigger()}
+                disabled={isPending}
+                className="btn-primary inline-flex items-center gap-2"
+              >
+                <RefreshCw className={`w-4 h-4 ${isPending ? 'animate-spin' : ''}`} />
+                {isPending ? 'Carregando...' : 'Carregar produtos'}
+              </button>
+              {isError && (
+                <p className="mt-4 text-sm text-danger-600">Erro: {error?.message || 'Falha ao carregar'}</p>
+              )}
+            </div>
+          ) : isPending ? (
             <div className="p-8 text-center">
               <div className="animate-spin rounded-full h-8 w-8 border-4 border-primary-500 border-t-transparent mx-auto" />
+              <p className="mt-2 text-gray-500">Carregando produtos...</p>
             </div>
           ) : (
             <>

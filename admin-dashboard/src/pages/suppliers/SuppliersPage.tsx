@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiHelpers, Supplier } from '../../lib/api';
-import { Plus, Search, Edit, Trash2, X, Truck, ChevronLeft, ChevronRight, Filter } from 'lucide-react';
+import { Plus, Search, Edit, Trash2, X, Truck, ChevronLeft, ChevronRight, Filter, RefreshCw } from 'lucide-react';
 import { format } from 'date-fns';
 import { useToast } from '../../components/Toast';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLazyQuery } from '../../hooks/useLazyQuery';
 
 const emptyForm = {
   name: '',
@@ -57,16 +58,19 @@ export function SuppliersPage() {
   const [form, setForm] = useState<SupplierForm>(emptyForm);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['suppliers', search, page, pageSize, showInactive],
-    queryFn: () =>
+  // Lazy query
+  const { data, isPending, isError, error, trigger, isIdle } = useLazyQuery(
+    ['suppliers', search, page, pageSize, showInactive],
+    () =>
       apiHelpers.listSuppliers({
-        search: search || undefined,
         limit: pageSize,
         offset: (page - 1) * pageSize,
+        search: search || undefined,
         include_inactive: showInactive ? '1' : undefined,
-      }),
-  });
+      })
+  );
+
+
 
   const suppliers = data?.data?.results ?? [];
   const total = data?.data?.total ?? 0;
@@ -246,9 +250,27 @@ export function SuppliersPage() {
 
       <div className="card">
         <div className="card-body p-0">
-          {isLoading ? (
+          {isIdle ? (
+            <div className="p-8 text-center">
+              <Truck className="w-16 h-16 text-gray-300 mx-auto mb-4" />
+              <h3 className="text-lg font-medium text-gray-900 mb-2">Dados não carregados</h3>
+              <p className="text-gray-500 mb-4">Clique em "Carregar" para buscar os fornecedores.</p>
+              <button
+                onClick={() => trigger()}
+                disabled={isPending}
+                className="btn-primary inline-flex items-center gap-2"
+              >
+                <RefreshCw className={`w-4 h-4 ${isPending ? 'animate-spin' : ''}`} />
+                {isPending ? 'Carregando...' : 'Carregar fornecedores'}
+              </button>
+              {isError && (
+                <p className="mt-4 text-sm text-danger-600">Erro: {error?.message || 'Falha ao carregar'}</p>
+              )}
+            </div>
+          ) : isPending ? (
             <div className="p-8 text-center">
               <div className="animate-spin rounded-full h-8 w-8 border-4 border-primary-500 border-t-transparent mx-auto" />
+              <p className="mt-2 text-gray-500">Carregando fornecedores...</p>
             </div>
           ) : suppliers.length === 0 ? (
             <div className="p-12 text-center">

@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { apiHelpers, Sale } from '../../lib/api';
-import { Eye, ChevronLeft, ChevronRight, DollarSign, X, Filter, Ban, Store, AlertTriangle } from 'lucide-react';
+import { Eye, ChevronLeft, ChevronRight, DollarSign, X, Filter, Ban, Store, AlertTriangle, RefreshCw } from 'lucide-react';
 import { format } from 'date-fns';
 import { useToast } from '../../components/Toast';
 import { useAuth } from '../../contexts/AuthContext';
+import { useLazyQuery } from '../../hooks/useLazyQuery';
 
 const paymentMethods = ['CASH', 'PIX', 'CARD', 'CREDIT', 'DEBIT'];
 const paymentLabels: Record<string, string> = {
@@ -48,9 +49,10 @@ export function SalesPage() {
   const [cancelError, setCancelError] = useState('');
   const [cancelling, setCancelling] = useState(false);
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['sales', filters, page, pageSize],
-    queryFn: () =>
+  // Lazy query for sales list
+  const { data, isPending, isError, error, trigger, isIdle } = useLazyQuery(
+    ['sales', filters, page, pageSize],
+    () =>
       apiHelpers.listSales({
         limit: pageSize,
         offset: (page - 1) * pageSize,
@@ -58,8 +60,10 @@ export function SalesPage() {
         date_to: filters.date_to || undefined,
         payment_method: filters.payment_method || undefined,
         status: filters.status || undefined,
-      }),
-  });
+      })
+  );
+
+
 
   const sales = data?.data?.results ?? [];
   const totalPages = Math.max(1, Math.ceil((data?.data?.total ?? sales.length) / pageSize));
@@ -222,9 +226,27 @@ export function SalesPage() {
 
       <div className="card">
         <div className="card-body p-0">
-          {isLoading ? (
+          {isIdle ? (
+            <div className="p-8 text-center">
+              <DollarSign className="w-16 h-16 text-gray-300 mx-auto mb-4" />
+              <h3 className="text-lg font-medium text-gray-900 mb-2">Dados não carregados</h3>
+              <p className="text-gray-500 mb-4">Clique em "Carregar" para buscar as vendas.</p>
+              <button
+                onClick={() => trigger()}
+                disabled={isPending}
+                className="btn-primary inline-flex items-center gap-2"
+              >
+                <RefreshCw className={`w-4 h-4 ${isPending ? 'animate-spin' : ''}`} />
+                {isPending ? 'Carregando...' : 'Carregar vendas'}
+              </button>
+              {isError && (
+                <p className="mt-4 text-sm text-danger-600">Erro: {error?.message || 'Falha ao carregar'}</p>
+              )}
+            </div>
+          ) : isPending ? (
             <div className="p-8 text-center">
               <div className="animate-spin rounded-full h-8 w-8 border-4 border-primary-500 border-t-transparent mx-auto" />
+              <p className="mt-2 text-gray-500">Carregando vendas...</p>
             </div>
           ) : sales.length === 0 ? (
             <div className="p-12 text-center">

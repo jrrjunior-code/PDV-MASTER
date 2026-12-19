@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, apiHelpers } from '../../lib/api';
-import { Plus, Edit, Filter, X, TrendingUp, TrendingDown, DollarSign, ChevronLeft, ChevronRight, Trash2 } from 'lucide-react';
+import { Plus, Edit, Filter, X, TrendingUp, TrendingDown, DollarSign, ChevronLeft, ChevronRight, Trash2, RefreshCw } from 'lucide-react';
 import { format } from 'date-fns';
 import { useToast } from '../../components/Toast';
+import { useLazyQuery } from '../../hooks/useLazyQuery';
 
 const initialFormData = {
   type: 'EXPENSE',
@@ -36,19 +37,19 @@ export function FinancialPage() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
 
-  // Financial summary (dashboard cards)
-  const { data: summaryData, isLoading: summaryLoading } = useQuery({
-    queryKey: ['financial-summary', filters.date_from, filters.date_to],
-    queryFn: () => apiHelpers.getFinancialSummary({
+  // Financial summary (dashboard cards) - lazy
+  const { data: summaryData, isPending: summaryPending, trigger: triggerSummary } = useLazyQuery(
+    ['financial-summary', filters.date_from, filters.date_to],
+    () => apiHelpers.getFinancialSummary({
       date_from: filters.date_from || undefined,
       date_to: filters.date_to || undefined,
-    }),
-  });
+    })
+  );
 
-  // Financial list
-  const { data, isLoading } = useQuery({
-    queryKey: ['financial', filters, page, pageSize],
-    queryFn: () =>
+  // Financial list - lazy
+  const { data, isPending, isError, error, trigger, isIdle } = useLazyQuery(
+    ['financial', filters, page, pageSize],
+    () =>
       apiHelpers.listFinancial({
         limit: pageSize,
         offset: (page - 1) * pageSize,
@@ -56,14 +57,15 @@ export function FinancialPage() {
         status: filters.status || undefined,
         date_from: filters.date_from || undefined,
         date_to: filters.date_to || undefined,
-      }),
-  });
+      })
+  );
+
+
 
   const createMutation = useMutation({
     mutationFn: (payload: any) => api.post('/financial', payload),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['financial'] });
-      queryClient.invalidateQueries({ queryKey: ['financial-summary'] });
+    onSuccess: async () => {
+      await Promise.all([trigger(), triggerSummary()]);
       closeModal();
       toast({ title: 'Sucesso', message: 'Lançamento criado', type: 'success' });
     },
@@ -274,9 +276,27 @@ export function FinancialPage() {
           </div>
         </div>
         <div className="card-body p-0">
-          {(isLoading || summaryLoading) ? (
+          {isIdle ? (
+            <div className="p-8 text-center">
+              <DollarSign className="w-16 h-16 text-gray-300 mx-auto mb-4" />
+              <h3 className="text-lg font-medium text-gray-900 mb-2">Dados não carregados</h3>
+              <p className="text-gray-500 mb-4">Clique em "Carregar" para buscar os lançamentos.</p>
+              <button
+                onClick={() => Promise.all([trigger(), triggerSummary()])}
+                disabled={isPending || summaryPending}
+                className="btn-primary inline-flex items-center gap-2"
+              >
+                <RefreshCw className={`w-4 h-4 ${isPending || summaryPending ? 'animate-spin' : ''}`} />
+                {isPending || summaryPending ? 'Carregando...' : 'Carregar financeiro'}
+              </button>
+              {isError && (
+                <p className="mt-4 text-sm text-danger-600">Erro: {error?.message || 'Falha ao carregar'}</p>
+              )}
+            </div>
+          ) : isPending || summaryPending ? (
             <div className="p-8 text-center">
               <div className="animate-spin rounded-full h-8 w-8 border-4 border-primary-500 border-t-transparent mx-auto" />
+              <p className="mt-2 text-gray-500">Carregando financeiro...</p>
             </div>
           ) : results.length === 0 ? (
             <div className="p-12 text-center">

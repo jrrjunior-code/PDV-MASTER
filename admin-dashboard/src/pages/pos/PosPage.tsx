@@ -47,7 +47,6 @@ export const PosPage: React.FC = () => {
     const { user } = useAuth();
 
     // State that remains in the main component
-    const [products, setProducts] = useState<IProduct[]>([]);
     const [customers, setCustomers] = useState<ICustomer[]>([]);
     const [documentMatches, setDocumentMatches] = useState<ICustomer[]>([]);
     const [customerSearch, setCustomerSearch] = useState('');
@@ -100,20 +99,15 @@ export const PosPage: React.FC = () => {
     const [fiscalLoading, setFiscalLoading] = useState(false);
 
     const searchInputRef = useRef<HTMLInputElement>(null);
+    const [customersLoaded, setCustomersLoaded] = useState(false);
 
-    // Load Initial Data (related to products, customers, settings)
+    // Load Initial Data (only settings - required for POS header, PIX, fiscal config)
     useEffect(() => {
         let cancelled = false;
-        const loadData = async () => {
+        const loadSettings = async () => {
             try {
-                const [productsRes, customersRes, configRes] = await Promise.all([
-                    apiHelpers.listProducts({ limit: 2000, active: '1' }),
-                    apiHelpers.listCustomers({ limit: 2000 }),
-                    apiHelpers.getPosConfig(),
-                ]);
+                const configRes = await apiHelpers.getPosConfig();
                 if (cancelled) return;
-                setProducts((productsRes.data?.results ?? []).map(mapProduct));
-                setCustomers((customersRes.data?.results ?? []).map(mapCustomer));
                 const config = configRes.data;
                 setSettings({
                     company: {
@@ -135,7 +129,7 @@ export const PosPage: React.FC = () => {
             } catch (error: any) {
                 if (!cancelled) {
                     showAlert(
-                        error?.response?.data?.error || error?.message || 'Falha ao carregar os dados do PDV.',
+                        error?.response?.data?.error || error?.message || 'Falha ao carregar configurações do PDV.',
                         'Erro ao carregar',
                         'error'
                     );
@@ -143,7 +137,7 @@ export const PosPage: React.FC = () => {
             }
         };
 
-        loadData();
+        loadSettings();
 
         const updateOnlineStatus = () => setIsOffline(!navigator.onLine);
         updateOnlineStatus();
@@ -163,6 +157,26 @@ export const PosPage: React.FC = () => {
         }
     }, [cashRegister.modal, shiftClosed]);
 
+    // Load customers when CUSTOMER modal opens (lazy loading)
+    useEffect(() => {
+        if (activeModal !== 'CUSTOMER' || customersLoaded) return;
+        let cancelled = false;
+        const loadCustomers = async () => {
+            try {
+                const res = await apiHelpers.listCustomers({ limit: 500 });
+                if (!cancelled) {
+                    setCustomers((res.data?.results ?? []).map(mapCustomer));
+                    setCustomersLoaded(true);
+                }
+            } catch {
+                if (!cancelled) setCustomersLoaded(true);
+            }
+        };
+        loadCustomers();
+        return () => { cancelled = true; };
+    }, [activeModal, customersLoaded]);
+
+    // Document search (CPF/CNPJ) - debounced API call when modal is open
     useEffect(() => {
         if (activeModal !== 'CUSTOMER' || !isDocumentSearch) return;
         let current = true;
@@ -205,45 +219,60 @@ export const PosPage: React.FC = () => {
         const val = e.target.value;
         setSearch(val);
 
-        if (val.trim().length > 0) {
-            const matches = products.filter(p =>
-                p.name.toLowerCase().includes(val.toLowerCase()) ||
-                p.code.includes(val)
-            ).slice(0, 6);
-            setSuggestions(matches);
+        if (val.trim().length >= 2) {
+            // Debounced search via API
+            clearTimeout((window as any).__posSearchTimer);
+            (window as any).__posSearchTimer = window.setTimeout(async () => {
+                try {
+                    const res = await apiHelpers.searchProducts(val.trim());
+                    const matches = (res.data?.results ?? []).slice(0, 6).map(mapProduct);
+                    setSuggestions(matches);
+                } catch {
+                    setSuggestions([]);
+                }
+            }, 200);
         } else {
             setSuggestions([]);
         }
     };
 
-    const handleSearch = (e: React.FormEvent) => {
+    const handleSearch = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!search.trim()) return;
 
-        const match = products.find(p => p.code === search);
-        if (match) {
-            cartControl.addToCart(match);
-            setSearch('');
-            setSuggestions([]);
-            return;
-        }
+        const term = search.trim();
+        try {
+            // First try exact code/barcode match
+            const res = await apiHelpers.searchProducts(term);
+            const matches = (res.data?.results ?? []).map(mapProduct);
+            
+            const exactMatch = matches.find(p => p.code === term || p.barcode === term);
+            if (exactMatch) {
+                cartControl.addToCart(exactMatch);
+                setSearch('');
+                setSuggestions([]);
+                return;
+            }
 
-        if (suggestions.length === 1) {
-            cartControl.addToCart(suggestions[0]);
-            setSearch('');
-            setSuggestions([]);
-            return;
-        }
+            if (matches.length === 1) {
+                cartControl.addToCart(matches[0]);
+                setSearch('');
+                setSuggestions([]);
+                return;
+            }
 
-        const nameMatch = products.find(p => p.name.toLowerCase().includes(search.toLowerCase()));
-        if (nameMatch) {
-            cartControl.addToCart(nameMatch);
-            setSearch('');
-            setSuggestions([]);
-            return;
-        }
+            const nameMatch = matches.find(p => p.name.toLowerCase().includes(term.toLowerCase()));
+            if (nameMatch) {
+                cartControl.addToCart(nameMatch);
+                setSearch('');
+                setSuggestions([]);
+                return;
+            }
 
-        showAlert('Produto não encontrado!');
+            showAlert('Produto não encontrado!');
+        } catch {
+            showAlert('Erro ao buscar produto');
+        }
         setSearch('');
         setSuggestions([]);
     };

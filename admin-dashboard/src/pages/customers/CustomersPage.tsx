@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation } from '@tanstack/react-query';
 import { api, apiHelpers } from '../../lib/api';
-import { Plus, Search, Edit, User, X, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Plus, Search, Edit, User, X, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import { useToast } from '../../components/Toast';
+import { useLazyQuery } from '../../hooks/useLazyQuery';
 
 const initialFormData = {
   name: '', document: '', email: '', phone: '', address: '',
@@ -10,7 +11,6 @@ const initialFormData = {
 };
 
 export function CustomersPage() {
-  const queryClient = useQueryClient();
   const { toast } = useToast();
 
   const [search, setSearch] = useState('');
@@ -22,20 +22,21 @@ export function CustomersPage() {
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['customers', search, page, pageSize],
-    queryFn: () => apiHelpers.listCustomers({ search: search || undefined, limit: pageSize, offset: (page - 1) * pageSize })
-  });
+  // Lazy query
+  const { data, isPending, isError, error, trigger, isIdle } = useLazyQuery(
+    ['customers', search, page, pageSize],
+    () => apiHelpers.listCustomers({ search: search || undefined, limit: pageSize, offset: (page - 1) * pageSize })
+  );
 
   const createMutation = useMutation({
     mutationFn: (data: any) => api.post('/customers', data),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['customers'] }); closeModal(); toast({ title: 'Sucesso', message: 'Cliente criado', type: 'success' }); },
+    onSuccess: async () => { await trigger(); closeModal(); toast({ title: 'Sucesso', message: 'Cliente criado', type: 'success' }); },
     onError: (error: any) => toast({ title: 'Erro', message: error.response?.data?.error || 'Falha ao criar', type: 'error' })
   });
 
   const updateMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) => api.patch(`/customers/${id}`, data),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['customers'] }); closeModal(); toast({ title: 'Sucesso', message: 'Cliente atualizado', type: 'success' }); },
+    onSuccess: async () => { await trigger(); closeModal(); toast({ title: 'Sucesso', message: 'Cliente atualizado', type: 'success' }); },
     onError: (error: any) => toast({ title: 'Erro', message: error.response?.data?.error || 'Falha ao atualizar', type: 'error' })
   });
 
@@ -92,7 +93,29 @@ export function CustomersPage() {
           </div>
         </div>
         <div className="card-body p-0">
-          {isLoading ? <div className="p-8 text-center"><div className="animate-spin rounded-full h-8 w-8 border-4 border-primary-500 border-t-transparent mx-auto"></div></div> : (
+          {isIdle ? (
+            <div className="p-8 text-center">
+              <User className="w-16 h-16 text-gray-300 mx-auto mb-4" />
+              <h3 className="text-lg font-medium text-gray-900 mb-2">Dados não carregados</h3>
+              <p className="text-gray-500 mb-4">Clique em "Carregar" para buscar os clientes.</p>
+              <button
+                onClick={() => trigger()}
+                disabled={isPending}
+                className="btn-primary inline-flex items-center gap-2"
+              >
+                <RefreshCw className={`w-4 h-4 ${isPending ? 'animate-spin' : ''}`} />
+                {isPending ? 'Carregando...' : 'Carregar clientes'}
+              </button>
+              {isError && (
+                <p className="mt-4 text-sm text-danger-600">Erro: {error?.message || 'Falha ao carregar'}</p>
+              )}
+            </div>
+          ) : isPending ? (
+            <div className="p-8 text-center">
+              <div className="animate-spin rounded-full h-8 w-8 border-4 border-primary-500 border-t-transparent mx-auto" />
+              <p className="mt-2 text-gray-500">Carregando clientes...</p>
+            </div>
+          ) : (
             <>
               <div className="table-container">
                 <table className="table">

@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
-import { Search, Edit, Shield, UserPlus, X, ChevronLeft, ChevronRight, UserX, UserCheck } from 'lucide-react';
+import { Search, Edit, Shield, UserPlus, X, ChevronLeft, ChevronRight, UserX, UserCheck, RefreshCw } from 'lucide-react';
 import { useToast } from '../../components/Toast';
+import { useLazyQuery } from '../../hooks/useLazyQuery';
 
 const roles = ['ADMIN', 'MANAGER', 'CASHIER'] as const;
 const roleLabels: Record<string, string> = { ADMIN: 'Administrador', MANAGER: 'Gerente', CASHIER: 'Caixa' };
@@ -27,18 +28,21 @@ export function UsersPage() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['users', search, page, pageSize],
-    queryFn: () =>
+  // Lazy query
+  const { data, isPending, isError, error, trigger, isIdle } = useLazyQuery(
+    ['users', search, page, pageSize],
+    () =>
       api.get('/users', {
         params: { search: search || undefined, limit: pageSize, offset: (page - 1) * pageSize },
-      }),
-  });
+      })
+  );
+
+
 
   const createMutation = useMutation({
     mutationFn: (payload: any) => api.post('/users', payload),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['users'] });
+    onSuccess: async () => {
+      await trigger();
       closeModal();
       toast({ title: 'Sucesso', message: 'Usuário criado', type: 'success' });
     },
@@ -47,7 +51,7 @@ export function UsersPage() {
 
   const updateMutation = useMutation({
     mutationFn: ({ id, payload }: { id: string; payload: any }) => api.patch(`/users/${id}`, payload),
-    onSuccess: () => {
+    onSuccess: async () => {
       queryClient.invalidateQueries({ queryKey: ['users'] });
       closeModal();
       toast({ title: 'Sucesso', message: 'Usuário atualizado', type: 'success' });
@@ -158,9 +162,27 @@ export function UsersPage() {
           </div>
         </div>
         <div className="card-body p-0">
-          {isLoading ? (
+          {isIdle ? (
+            <div className="p-8 text-center">
+              <Shield className="w-16 h-16 text-gray-300 mx-auto mb-4" />
+              <h3 className="text-lg font-medium text-gray-900 mb-2">Dados não carregados</h3>
+              <p className="text-gray-500 mb-4">Clique em "Carregar" para buscar os usuários.</p>
+              <button
+                onClick={() => trigger()}
+                disabled={isPending}
+                className="btn-primary inline-flex items-center gap-2"
+              >
+                <RefreshCw className={`w-4 h-4 ${isPending ? 'animate-spin' : ''}`} />
+                {isPending ? 'Carregando...' : 'Carregar usuários'}
+              </button>
+              {isError && (
+                <p className="mt-4 text-sm text-danger-600">Erro: {error?.message || 'Falha ao carregar'}</p>
+              )}
+            </div>
+          ) : isPending ? (
             <div className="p-8 text-center">
               <div className="animate-spin rounded-full h-8 w-8 border-4 border-primary-500 border-t-transparent mx-auto" />
+              <p className="mt-2 text-gray-500">Carregando usuários...</p>
             </div>
           ) : users.length === 0 ? (
             <div className="p-12 text-center">
