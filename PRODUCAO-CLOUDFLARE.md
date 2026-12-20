@@ -95,6 +95,7 @@ funções operam normalmente.
   (`superadmin@pdvmaster.com` e `admin@pdvmaster.com` com nova senha gerada e
   `must_change_password=1`; senha antiga rejeitada, nova validada via login).
   Resta cada operador trocar a sua no primeiro login.
-- Sync de filas `pdv-sync`/`pdv-reports` e crons de fechamento diário seguem
-  como stubs comentados (a fila offline do POS não depende deles).
+- Filas `pdv-sync`/`pdv-reports` e seus stubs de código foram removidos na
+  limpeza de 20/12/2026 (a fila offline do POS usa IndexedDB + API direta e
+  não depende deles); só `pdv-fiscal` está ligada.
 - `CashRegisterDurableObject` exportado e não utilizado atualmente.
