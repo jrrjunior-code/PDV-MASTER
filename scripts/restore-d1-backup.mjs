@@ -31,11 +31,27 @@ const sqlValue = (v) => {
   return `'${String(v).replaceAll("'", "''")}'`;
 };
 
+// Ordem de DELETE (filhas antes das pais): o D1 ignora PRAGMA foreign_keys=OFF,
+// entao a ordem precisa respeitar as FKs. INSERT usa a ordem inversa.
+const DELETE_ORDER = [
+  'sale_items', 'kardex', 'sale_payments', 'cash_transactions', 'financial_records',
+  'nfe_records', 'audit_logs', 'master_audit_logs', 'sync_queue', 'tenant_settings',
+  'tenant_user_assignments', 'invoices', 'subscriptions', 'settings', 'sales',
+  'cash_registers', 'products', 'suppliers', 'customers', 'users', 'tenants',
+  'global_users', 'schema_migrations',
+];
+const tableNames = Object.keys(backup.tables);
+const deleteOrdered = [
+  ...DELETE_ORDER.filter((t) => tableNames.includes(t)),
+  ...tableNames.filter((t) => !DELETE_ORDER.includes(t)),
+];
+
 const lines = [`-- Restauracao PDV Master | exportado em ${backup.exportedAt} | fonte ${backup.source}`, 'PRAGMA foreign_keys=OFF;'];
-// Tabelas sem chave estrangeira dependente primeiro nao importa com FK desligado.
-for (const [table, rows] of Object.entries(backup.tables)) {
+for (const table of deleteOrdered) {
   lines.push(`DELETE FROM "${table}";`);
-  for (const row of rows) {
+}
+for (const table of [...deleteOrdered].reverse()) {
+  for (const row of backup.tables[table]) {
     const cols = Object.keys(row);
     if (cols.length === 0) continue;
     const values = cols.map((c) => sqlValue(row[c])).join(', ');

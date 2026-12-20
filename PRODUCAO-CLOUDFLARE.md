@@ -50,10 +50,16 @@ Confira antes: `cf d1 migrations list pdv-master-prod` (migrations aplicadas).
   cf d1 execute pdv-master-prod --remote --file=restore.sql
   ```
 
-  O script faz `DELETE` + `INSERT` de todas as linhas (com FK desligado).
-  **Valide antes num banco descartável.** O gerador foi testado com backup
-  sintético em 20/12/2026; o primeiro backup real agendado ainda precisa de
-  conferência no R2 e de um ensaio de restauração completo.
+  O script faz `DELETE` + `INSERT` de todas as linhas em ordem de FK
+  (filhas antes das pais no DELETE; o D1 ignora `PRAGMA foreign_keys=OFF`).
+  **Valide antes num banco descartável.** Validado em 20/12/2026 com backup
+  real pós-migration-0006: restauração completa num banco local vazio com
+  schema de prod (contagens idênticas: 571 linhas) e cópia conferida no R2
+  por SHA-256 (`d1-backup/manual/post-0006-2026-12-20.json`). O primeiro
+  backup agendado pelo cron ainda precisa de conferência na segunda 03:00 UTC.
+  Nota: a cadeia de migrations `0001`→`0006` não reaplica do zero num banco
+  vazio (falha na `0005`); prod foi construída por dump — para ambientes
+  novos, usar o schema exportado de prod como base.
 
 ## Offline (POS)
 
@@ -85,9 +91,10 @@ funções operam normalmente.
 
 ## Pendências assumidas (decisão registrada)
 
-- **Senhas padrão dos seeds** (`Admin@2026` em `workers/migrations/0001` e
-  `0005`): rotação **adiada por decisão do operador** em 20/12/2026 — continua
-  sendo risco ativo; rotacionar no D1 de produção e trocar no 1º login.
+- **Senhas padrão dos seeds**: rotacionadas em prod em 20/12/2026
+  (`superadmin@pdvmaster.com` e `admin@pdvmaster.com` com nova senha gerada e
+  `must_change_password=1`; senha antiga rejeitada, nova validada via login).
+  Resta cada operador trocar a sua no primeiro login.
 - Sync de filas `pdv-sync`/`pdv-reports` e crons de fechamento diário seguem
   como stubs comentados (a fila offline do POS não depende deles).
 - `CashRegisterDurableObject` exportado e não utilizado atualmente.
