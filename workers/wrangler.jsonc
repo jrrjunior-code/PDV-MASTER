@@ -20,7 +20,8 @@
     "APP_VERSION": "1.0.0",
     "JWT_ISSUER": "pdv-master",
     "JWT_AUDIENCE": "pdv-master-api",
-    "LOG_LEVEL": "info"
+    "LOG_LEVEL": "info",
+    "FISCAL_PROVIDER": "acbr"
   },
 
   "d1_databases": [

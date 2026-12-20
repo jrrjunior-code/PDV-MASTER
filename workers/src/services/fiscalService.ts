@@ -15,6 +15,7 @@
 
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
 import { ACBrService } from './acbrService';
+import { cancelViaZeus, emitViaZeus, isZeusConfigured, statusViaZeus } from './zeusFiscalService';
 import { parseFiscalResponse } from '../utils/fiscalResponse';
 
 export interface FiscalEnv {
@@ -24,6 +25,13 @@ export interface FiscalEnv {
     NFC_E_CSC_ID?: string;
     NFC_E_CSC_TOKEN?: string;
     tenantId?: string;
+    /** Provedor fiscal: 'acbr' (default) ou 'zeus' (microservico fiscal-service/). */
+    FISCAL_PROVIDER?: string;
+    ZEUS_SERVICE_URL?: string;
+    ZEUS_SERVICE_TOKEN?: string;
+    ZEUS_PFX_BASE64?: string;
+    ZEUS_PFX_PASSWORD?: string;
+    ASSETS_BUCKET?: R2Bucket;
 }
 
 export interface SaleData {
@@ -171,12 +179,14 @@ export class FiscalService {
     private db: D1Database;
     private env: FiscalEnv;
     private tenantId: string;
+    private useZeus: boolean;
 
     constructor(env: FiscalEnv) {
         this.env = env;
         this.db = env.DB;
         this.tenantId = env.tenantId ?? 'tenant-default-001';
         this.acbr = new ACBrService({ ...env, tenantId: this.tenantId });
+        this.useZeus = isZeusConfigured(env);
     }
 
     // ============================================================
@@ -1180,42 +1190,75 @@ export class FiscalService {
     // ============================================================
 
     async emitNFCe(sale: SaleData, company: CompanyData, config: FiscalConfig): Promise<NFeResult> {
-        const iniContent = await this.generateNFCeINI(sale, company, config);
-        const response = await this.acbr.createNFCe(iniContent);
-        const message = response.message || '';
-
-        // Formato 1: resposta "OK|chave|numero|serie|protocolo|dhRecbto|xml|qrcode"
         let data: NFeData | null = null;
-        if (message.trim().toUpperCase().startsWith('OK|')) {
-            try {
-                data = this.parseACBrResponse(message);
-            } catch {
-                data = null;
-            }
-        }
+        let rejected = false;
+        let failMessage = '';
 
-        // Formato 2: resposta em seções do ACBr Monitor ([NFE...], [NFe_Arq...])
-        const parsed = parseFiscalResponse(message);
-        if (!data && parsed.authorized) {
-            data = {
-                chaveAcesso: parsed.accessKey ?? '',
-                numeroNFe: 0,
-                serie: config.nfceSeries,
-                protocolo: parsed.protocol ?? '',
-                dhRecbto: '',
-                xmlPath: parsed.xmlPath ?? '',
-                qrCode: '',
-            };
+        if (this.useZeus) {
+            try {
+                const res = await emitViaZeus(this.env, sale, company, config);
+                failMessage = res.xMotivo || '';
+                if (res.authorized && res.accessKey) {
+                    let xmlPath = '';
+                    if (res.xmlProcBase64 && this.env.ASSETS_BUCKET) {
+                        xmlPath = `fiscal/${this.tenantId}/${res.accessKey}.xml`;
+                        const bytes = Uint8Array.from(atob(res.xmlProcBase64), (c) => c.charCodeAt(0));
+                        await this.env.ASSETS_BUCKET.put(xmlPath, bytes, { httpMetadata: { contentType: 'application/xml' } });
+                    }
+                    data = {
+                        chaveAcesso: res.accessKey,
+                        numeroNFe: res.numero ?? 0,
+                        serie: res.serie ?? config.nfceSeries,
+                        protocolo: res.protocol ?? '',
+                        dhRecbto: '',
+                        xmlPath,
+                        qrCode: res.qrCode ?? '',
+                    };
+                } else if (res.cStat && res.cStat >= 200) {
+                    rejected = true;
+                }
+            } catch (error: any) {
+                failMessage = error?.message ?? String(error);
+            }
+        } else {
+            const iniContent = await this.generateNFCeINI(sale, company, config);
+            const response = await this.acbr.createNFCe(iniContent);
+            const message = response.message || '';
+            failMessage = message;
+
+            // Formato 1: resposta "OK|chave|numero|serie|protocolo|dhRecbto|xml|qrcode"
+            if (message.trim().toUpperCase().startsWith('OK|')) {
+                try {
+                    data = this.parseACBrResponse(message);
+                } catch {
+                    data = null;
+                }
+            }
+
+            // Formato 2: resposta em seções do ACBr Monitor ([NFE...], [NFe_Arq...])
+            const parsed = parseFiscalResponse(message);
+            if (!data && parsed.authorized) {
+                data = {
+                    chaveAcesso: parsed.accessKey ?? '',
+                    numeroNFe: 0,
+                    serie: config.nfceSeries,
+                    protocolo: parsed.protocol ?? '',
+                    dhRecbto: '',
+                    xmlPath: parsed.xmlPath ?? '',
+                    qrCode: '',
+                };
+            }
+            rejected = parsed.rejected;
         }
 
         if (!data) {
-            console.error('[FISCAL] Emissão não autorizada:', message);
-            if (parsed.rejected) {
+            console.error('[FISCAL] Emissão não autorizada:', failMessage);
+            if (rejected) {
                 await this.db
                     .prepare("UPDATE sales SET fiscal_status = 'REJECTED' WHERE id = ? AND tenant_id = ?")
                     .bind(sale.id, this.tenantId)
                     .run();
-                return { success: false, message };
+                return { success: false, message: failMessage };
             }
             return { success: false, message: 'Autorização não confirmada. Consulte a SEFAZ antes de reenviar.' };
         }
@@ -1301,6 +1344,26 @@ export class FiscalService {
     // ============================================================
 
     async checkStatus(): Promise<{ success: boolean; message: string }> {
+        if (this.useZeus) {
+            try {
+                const companySetting: any = await this.db
+                    .prepare("SELECT value FROM settings WHERE key = 'company' AND tenant_id = ?")
+                    .bind(this.tenantId)
+                    .first();
+                const fiscalSetting: any = await this.db
+                    .prepare("SELECT value FROM settings WHERE key = 'fiscal' AND tenant_id = ?")
+                    .bind(this.tenantId)
+                    .first();
+                const companyRaw = companySetting ? this.parseSetting(companySetting.value) : {};
+                const fiscalRaw = fiscalSetting ? this.parseSetting(fiscalSetting.value) : {};
+                const uf = String(companyRaw.state ?? '');
+                if (!uf) return { success: false, message: 'UF da empresa nao configurada em settings.company.' };
+                const res = await statusViaZeus(this.env, uf, String(fiscalRaw.environment ?? '2'));
+                return { success: res.online, message: res.xMotivo || (res.online ? 'SEFAZ online' : 'SEFAZ indisponivel') };
+            } catch (error: any) {
+                return { success: false, message: error?.message ?? String(error) };
+            }
+        }
         return this.acbr.checkStatus();
     }
 
@@ -1319,6 +1382,41 @@ export class FiscalService {
     }
 
     async cancelNFCe(chave: string, justificativa: string): Promise<NFeResult> {
+        if (this.useZeus) {
+            const rec: any = await this.db
+                .prepare('SELECT sale_id FROM nfe_records WHERE chave_acesso = ? AND tenant_id = ?')
+                .bind(chave, this.tenantId)
+                .first();
+            if (!rec?.sale_id) {
+                return { success: false, message: 'Registro fiscal nao encontrado para cancelamento via Zeus.' };
+            }
+            try {
+                const { company, config } = await this.loadSaleEmissionData(rec.sale_id);
+                const res = await cancelViaZeus(this.env, chave, justificativa, company.cnpj, config.environment);
+                if (!res.cancelled) {
+                    return { success: false, message: res.xMotivo || 'Cancelamento nao confirmado pela SEFAZ.' };
+                }
+                await this.db
+                    .prepare('UPDATE nfe_records SET status = ? WHERE chave_acesso = ? AND tenant_id = ?')
+                    .bind('CANCELLED', chave, this.tenantId)
+                    .run();
+                return {
+                    success: true,
+                    message: 'NFC-e cancelada',
+                    data: {
+                        chaveAcesso: chave,
+                        numeroNFe: 0,
+                        serie: 0,
+                        protocolo: res.nProt ?? '',
+                        dhRecbto: '',
+                        xmlPath: '',
+                        qrCode: '',
+                    },
+                };
+            } catch (error: any) {
+                return { success: false, message: error?.message ?? String(error) };
+            }
+        }
         const response = await this.acbr.sendCommand(`NFE.CancelarNFe("${chave}", "${justificativa}", 1, "1")`);
         if (response.toUpperCase().includes('OK')) {
             await this.db

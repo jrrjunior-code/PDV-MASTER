@@ -225,6 +225,11 @@ interface Env {
   NFC_E_CSC_ID: string;
   ACBR_HOST?: string;
   ACBR_PORT?: string;
+  FISCAL_PROVIDER?: string;
+  ZEUS_SERVICE_URL?: string;
+  ZEUS_SERVICE_TOKEN?: string;
+  ZEUS_PFX_BASE64?: string;
+  ZEUS_PFX_PASSWORD?: string;
   R2_PUBLIC_URL: string;
 }
 

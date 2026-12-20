@@ -73,21 +73,25 @@ Confira antes: `cf d1 migrations list pdv-master-prod` (migrations aplicadas).
   erros 4xx não entram na fila (voltam para correção no caixa); não limpe os
   dados do navegador com vendas pendentes.
 
-## Fiscal (NFC-e) — pronto no código, pendente de credenciais da estação
+## Fiscal (NFC-e) — dois provedores; falta host/credenciais para homologar
 
-O caminho de código está completo (`fiscalService`, `acbrService` via
-`cloudflare:sockets`, fila `pdv-fiscal`, tabela `nfe_records`). Falta o lado
-da estação do lojista, que só o lojista/responsável fiscal pode prover:
+O `fiscalService` tem dois provedores (seleção por `FISCAL_PROVIDER`, padrão `acbr`):
 
-1. ACBr Monitor instalado na estação Windows, com certificado A1/CSC/séries.
-2. Cloudflare Tunnel (ou host alcançável) da estação → configurar
-   `ACBR_HOST`/`ACBR_PORT` (secret/var do Worker) ou a `settings.acbr`
-   (enabled/host/porta) — hoje o Worker não alcança `localhost:3434` da estação.
-3. Homologação SEFAZ com o responsável fiscal (contingência, cancelamento,
-   impressão) antes de emitir em produção.
+1. **ACBr** (`acbrService` via `cloudflare:sockets`): ACBr Monitor na estação
+   Windows do lojista, alcançável por Cloudflare Tunnel ou host acessível via
+   `ACBR_HOST`/`ACBR_PORT` ou `settings.acbr`.
+2. **Zeus** (`fiscal-service/`, .NET 8 + biblioteca Zeus.Net, direto na SEFAZ):
+   microserviço HTTP privado extraído do ZeusFiscal do Hórus PDV — roda em
+   container Linux, sem estação Windows. No Worker: `FISCAL_PROVIDER=zeus` +
+   `ZEUS_SERVICE_URL`/`ZEUS_SERVICE_TOKEN` (+ `ZEUS_PFX_BASE64`/`ZEUS_PFX_PASSWORD`
+   para certificado por requisição, ou certificado no serviço via
+   `FISCAL_A1_PATH`). Limitações: só Simples Nacional, sem contingência
+   offline, numeração sequencial própria do serviço. Detalhes em
+   `fiscal-service/README.md`.
 
-Sem esses itens, a emissão fiscal real permanece bloqueada — as demais
-funções operam normalmente.
+Falta, em qualquer caminho: certificado A1 + CSC da empresa e homologação
+SEFAZ com o responsável fiscal. Sem isso, a emissão fiscal real permanece
+bloqueada — as demais funções operam normalmente.
 
 ## Pendências assumidas (decisão registrada)
 
