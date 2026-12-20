@@ -375,7 +375,7 @@ export class CashRegisterDurableObject extends DurableObject<Env> {
     return this.jsonResponse({ success: true });
   }
 
-  private async handleGetState(request: Request): Promise<Response> {
+  private async handleGetState(_request: Request): Promise<Response> {
     return this.jsonResponse({ state: this.getPublicState() });
   }
 

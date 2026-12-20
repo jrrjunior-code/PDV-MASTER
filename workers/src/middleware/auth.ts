@@ -1,4 +1,4 @@
-﻿/**
+/**
  * AuthMiddleware â€” Substitui Supabase Auth + RLS (Row Level Security)
  * 
  * No Supabase: JWT validation + RLS policies no banco

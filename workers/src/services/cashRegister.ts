@@ -153,7 +153,7 @@ export class CashRegisterService {
     return this.getRegisterState(registerId);
   }
 
-  async openForCounting(registerId: string, operatorId: string): Promise<void> {
+  async openForCounting(registerId: string, _operatorId: string): Promise<void> {
     await this.db.prepare(`UPDATE cash_registers SET status = 'COUNTING' WHERE id = ? AND tenant_id = ? AND status = 'OPEN'`)
       .bind(registerId, this.tid()).run();
   }
@@ -210,7 +210,6 @@ export class CashRegisterService {
   }
 
   async getTransactions(registerId: string, { limit = 50, offset = 0, type }: { limit?: number; offset?: number; type?: string } = {}) {
-    const tid = this.tid();
     let query = `
       SELECT ct.*, u.name as operator_name
       FROM cash_transactions ct

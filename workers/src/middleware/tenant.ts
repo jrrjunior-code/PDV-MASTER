@@ -11,7 +11,7 @@
 import { createMiddleware } from 'hono/factory';
 import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import type { AuthContext, Permission } from './auth';
+import type { AuthContext } from './auth';
 
 // ============================================================================
 // TYPES
@@ -44,7 +44,6 @@ export type AppMultiTenantContext = AuthContext & TenantContext & {
 export const tenantMiddleware = createMiddleware<{ Bindings: MultiTenantEnv; Variables: AppMultiTenantContext }>(
   async (c, next) => {
     const user = c.get('user');
-    const permissions = c.get('permissions');
 
     if (!user) {
       // Usuário não autenticado - pode ser request público (ex: /health)
@@ -141,125 +140,4 @@ export function getTenantId(c: Context<{ Variables: AppMultiTenantContext }>): s
     throw new HTTPException(500, { message: 'Tenant não resolvido no context' });
   }
   return tenantId;
-}
-
-/**
- * Helper para obter tenantSlug do context
- */
-export function getTenantSlug(c: Context<{ Variables: AppMultiTenantContext }>): string {
-  const tenantSlug = c.get('tenantSlug');
-  if (!tenantSlug) {
-    throw new HTTPException(500, { message: 'Tenant slug não resolvido no context' });
-  }
-  return tenantSlug;
-}
-
-/**
- * Helper para obter tenantRole do context
- */
-export function getTenantRole(c: Context<{ Variables: AppMultiTenantContext }>): 'OWNER' | 'ADMIN' | 'MANAGER' | 'CASHIER' | 'VIEWER' {
-  return c.get('tenantRole') ?? 'VIEWER';
-}
-
-/**
- * Verifica se usuário tem role mínima no tenant
- */
-export function requireTenantRole(c: Context<{ Variables: AppMultiTenantContext }>, minRole: 'OWNER' | 'ADMIN' | 'MANAGER' | 'CASHIER' | 'VIEWER'): void {
-  const hierarchy: ('OWNER' | 'ADMIN' | 'MANAGER' | 'CASHIER' | 'VIEWER')[] = ['VIEWER', 'CASHIER', 'MANAGER', 'ADMIN', 'OWNER'];
-  const userRole = getTenantRole(c);
-  const userLevel = hierarchy.indexOf(userRole);
-  const requiredLevel = hierarchy.indexOf(minRole);
-
-  if (userLevel < requiredLevel) {
-    throw new HTTPException(403, { message: `Role de tenant insuficiente: requer ${minRole} ou superior` });
-  }
-}
-
-/**
- * Verifica permissão específica no tenant
- */
-export function requireTenantPermission(c: Context<{ Variables: AppMultiTenantContext }>, permission: string): void {
-  const perms = c.get('permissions') ?? [];
-  if (!perms.includes(permission as Permission)) {
-    throw new HTTPException(403, { message: `Permissão negada no tenant: ${permission}` });
-  }
-}
-
-/**
- * Middleware opcional - não falha se sem tenant, apenas injeta se disponível
- */
-export const optionalTenantMiddleware = createMiddleware<{ Bindings: MultiTenantEnv; Variables: Partial<AppMultiTenantContext> }>(
-  async (c, next) => {
-    const authHeader = c.req.header('Authorization');
-    if (!authHeader?.startsWith('Bearer ')) {
-      return next();
-    }
-
-    try {
-      // Tentar resolver tenant (lógica simplificada)
-      const token = authHeader.slice(7);
-      // ... validação JWT simplificada
-      // Se falhar, continua sem tenant
-    } catch {
-      // Ignora erro
-    }
-
-    await next();
-  }
-);
-
-// ============================================================================
-// QUERY HELPERS (Auto-filter by tenant_id)
-// ============================================================================
-
-/**
- * Adiciona tenant_id automaticamente a queries
- * Uso: const query = withTenant(c, 'SELECT * FROM products WHERE is_active = 1');
- */
-export function withTenant(c: Context<{ Variables: AppMultiTenantContext }>, baseQuery: string): string {
-  const tenantId = getTenantId(c);
-  // Substitui placeholders ou adiciona WHERE tenant_id = ?
-  if (baseQuery.includes('WHERE')) {
-    return baseQuery.replace('WHERE', `WHERE tenant_id = '${tenantId}' AND`);
-  }
-  if (baseQuery.includes('ORDER BY') || baseQuery.includes('LIMIT') || baseQuery.includes('GROUP BY')) {
-    // Inserir antes de ORDER BY, LIMIT, GROUP BY
-    const orderIdx = baseQuery.toUpperCase().lastIndexOf('ORDER BY');
-    const limitIdx = baseQuery.toUpperCase().lastIndexOf('LIMIT');
-    const groupIdx = baseQuery.toUpperCase().lastIndexOf('GROUP BY');
-    const insertIdx = Math.max(orderIdx, limitIdx, groupIdx);
-    if (insertIdx > 0) {
-      return baseQuery.slice(0, insertIdx) + ` WHERE tenant_id = '${tenantId}' ` + baseQuery.slice(insertIdx);
-    }
-  }
-  return baseQuery + ` WHERE tenant_id = '${tenantId}'`;
-}
-
-/**
- * Adiciona tenant_id a INSERT
- */
-export function withTenantInsert(baseQuery: string, tenantId: string): string {
-  // INSERT INTO table (cols) VALUES (?) → INSERT INTO table (tenant_id, cols) VALUES (?, ?)
-  const match = baseQuery.match(/INSERT\s+INTO\s+(\w+)\s*\(([^)]+)\)\s*VALUES\s*\(([^)]+)\)/i);
-  if (match) {
-    const [, table, cols, values] = match;
-    return `INSERT INTO ${table} (tenant_id, ${cols}) VALUES ('${tenantId}', ${values})`;
-  }
-  return baseQuery;
-}
-
-/**
- * Wrapper para queries que precisam de tenant_id como parâmetro
- */
-export function withTenantParam(c: Context<{ Variables: AppMultiTenantContext }>, query: string): { sql: string; params: (string | number)[] } {
-  const tenantId = getTenantId(c);
-  // Substituir ? por tenant_id como primeiro parâmetro se query tem WHERE tenant_id = ?
-  if (query.includes('tenant_id = ?')) {
-    return { sql: query, params: [tenantId] };
-  }
-  // Se tem WHERE mas não tenant_id, adicionar
-  if (query.includes('WHERE')) {
-    return { sql: query.replace('WHERE', 'WHERE tenant_id = ? AND'), params: [tenantId] };
-  }
-  return { sql: query + ' WHERE tenant_id = ?', params: [tenantId] };
 }

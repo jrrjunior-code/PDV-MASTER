@@ -58,7 +58,7 @@ export const PosPage: React.FC = () => {
     const [pendingSales, setPendingSales] = useState(0);
     const customerTerm = customerSearch.trim().toLowerCase();
     const documentTerm = customerTerm.replace(/\D/g, '');
-    const isDocumentSearch = documentTerm.length >= 3 && /^[\d.\/\s-]+$/.test(customerTerm);
+    const isDocumentSearch = documentTerm.length >= 3 && /^[\d./\s-]+$/.test(customerTerm);
     const matchingCustomers = isDocumentSearch
         ? documentMatches
         : customerTerm.length >= 2

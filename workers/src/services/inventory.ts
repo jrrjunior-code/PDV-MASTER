@@ -7,8 +7,7 @@
  * Multi-tenant: Todas as queries filtram por tenant_id
  */
 
-import { D1Database } from '@cloudflare/workers-types';
-import { withTenantWhere, withTenantInsert, withTenantUpdate, withTenantDelete } from './tenantAwareDb';
+import type { D1Database } from '@cloudflare/workers-types';
 
 export interface KardexEntry {
   product_id: string;
@@ -230,7 +229,6 @@ export class InventoryService {
       endDate?: string;
     } = {}
   ) {
-    const tid = this.tenantId;
     let query = `
       SELECT k.*, p.name as product_name, p.code as product_code
       FROM kardex k

@@ -338,16 +338,10 @@ export class FiscalService {
         company: CompanyData,
         config: FiscalConfig
     ): Promise<string> {
-        const isNFCe = true;
-        const mod = '65';
-        const serie = config.nfceSeries;
         const ambiente = config.environment; // '1'=Produção, '2'=Homologação
-        const cscId = config.cscId;
-        const cscToken = config.cscToken;
 
         // Determina ano de transição e fase
         const transitionYear = config.transition_year || new Date().getFullYear();
-        const phase = FiscalService.TRANSITION_PHASES[transitionYear] || 'TEST';
         const rates = FiscalService.TRANSITION_RATES[transitionYear]
             ?? FiscalService.TRANSITION_RATES[2026]
             ?? { ibs_state: 0.05, ibs_municipal: 0.03, cbs_federal: 0.80, is_rate: 0.00, icms_equivalent: 17.00, pis_cofins_equivalent: 3.65 };
@@ -521,7 +515,6 @@ export class FiscalService {
             const isCreditEligible = prod.ibs_credit_eligible !== false && prod.cbs_credit_eligible !== false;
             
             // --- IBS (Imposto sobre Bens e Serviços) ---
-            const ibsRate = this.getIBS_Aliquota(prod.tax_group, transitionYear);
             const ibsStateRate = rates.ibs_state;
             const ibsMunicipalRate = rates.ibs_municipal;
             const ibsTotalRate = ibsStateRate + ibsMunicipalRate;
@@ -768,7 +761,7 @@ export class FiscalService {
     // MÉTODOS AUXILIARES - ICMS (convivência)
     // ============================================================
 
-    private getCSOSN(taxGroup: string, origin: string): string {
+    private getCSOSN(taxGroup: string, _origin: string): string {
         switch (taxGroup) {
             case 'A': return `CSOSN=103\n`; // Isento
             case 'B': return `CSOSN=102\n`; // Reduzido
@@ -777,7 +770,7 @@ export class FiscalService {
         }
     }
 
-    private getCST(taxGroup: string, origin: string): string {
+    private getCST(taxGroup: string, _origin: string): string {
         switch (taxGroup) {
             case 'A': return `CST=30\n`; // Isento
             case 'B': return `CST=20\n`; // Reduzido
@@ -852,7 +845,6 @@ export class FiscalService {
 
     private hasIS(ncm: string): boolean {
         const ncmNum = ncm.replace(/\D/g, '');
-        const prefix = ncmNum.substring(0, 4);
         const isCodes = [
             '2203', '2204', '2205', '2206', // Bebidas alcoólicas
             '2401', '2402', '2403',         // Tabaco
@@ -863,7 +855,7 @@ export class FiscalService {
         return isCodes.some(code => ncmNum.startsWith(code));
     }
 
-    private getIS_CST(ncm: string): string { return '00'; }
+    private getIS_CST(_ncm: string): string { return '00'; }
 
     private getIS_Aliquota(ncm: string): number {
         const ncmNum = ncm.replace(/\D/g, '');
@@ -952,7 +944,7 @@ export class FiscalService {
         return map[method] || '99';
     }
 
-    private mapCardBrand(method: string): string {
+    private mapCardBrand(_method: string): string {
         return '01'; // Default Visa
     }
 

@@ -28,7 +28,7 @@ afterAll(() => {
 });
 
 // Helper para criar tokens JWT de teste
-export function createTestToken(payload: Record<string, any>, secret = 'test-secret') {
+export function createTestToken(payload: Record<string, any>) {
   const header = { alg: 'HS256', typ: 'JWT' };
   const now = Math.floor(Date.now() / 1000);
   const claims = { ...payload, iat: now, exp: now + 3600 };

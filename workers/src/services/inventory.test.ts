@@ -173,7 +173,7 @@ describe('InventoryService', () => {
       });
 
       // Mock do prepare().bind().all()
-      mockDB.prepare = vi.fn((sql: string) => ({
+      mockDB.prepare = vi.fn(() => ({
         bind: vi.fn(() => ({
           all: vi.fn(async () => ({
             results: mockDB._tables.products!
@@ -196,7 +196,7 @@ describe('InventoryService', () => {
         id: 'prod-2', stock: 50, cost: 5.00, is_active: 1
       });
 
-      mockDB.prepare = vi.fn((sql: string) => ({
+      mockDB.prepare = vi.fn(() => ({
         bind: vi.fn(() => ({
           first: vi.fn(async () => ({
             total_cost: 100 * 22.50 + 50 * 5.00, // 2250 + 250 = 2500

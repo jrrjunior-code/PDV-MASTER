@@ -18,7 +18,7 @@ import { HTTPException } from 'hono/http-exception';
 import { verify } from 'hono/jwt';
 import { authMiddleware, requirePermission, requireAnyPermission, requireRole, generateTokens, refreshAccessToken, invalidateUserTokens } from './middleware/auth';
 import type { AuthContext, AuthUser, JWTPayload } from './middleware/auth';
-import { tenantMiddleware, getTenantId } from './middleware/tenant';
+import { tenantMiddleware } from './middleware/tenant';
 import type { AppMultiTenantContext } from './middleware/tenant';
 import { InventoryService } from './services/inventory';
 import { CashRegisterService } from './services/cashRegister';
@@ -3065,15 +3065,10 @@ tenantRoutes.post('/tenants', async (c) => {
   const now = new Date().toISOString();
   const trialDays = trial_days ?? 14;
   const trialEndsAt = new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000).toISOString();
-  const dbName = `pdv-tenant-${slug}`;
-
   // Check uniqueness
   const existing = await c.env.MASTER_DB.prepare('SELECT id FROM tenants WHERE slug = ? OR cnpj = ?')
     .bind(slug, cnpj.replace(/\D/g, '')).first();
   if (existing) return c.json({ error: `Tenant com slug "${slug}" ou CNPJ já existe` }, 409);
-
-  const d1DatabaseId = `d1-${tenantId}`;
-  const d1DatabaseName = dbName;
 
   // Insert tenant - exactly 39 columns matching table definition (cid 0-38)
   await c.env.MASTER_DB.prepare(`
@@ -3450,67 +3445,6 @@ export async function fiscalQueueConsumer(batch: MessageBatch<unknown>, env: Env
   }
 }
 
-// Sync Queue Consumer
-export async function syncQueueConsumer(batch: MessageBatch<unknown>, env: Env): Promise<void> {
-  for (const message of batch.messages) {
-    try {
-      const { device_id, operations } = message.body as { device_id: string; operations: any[] };
-      // TODO: Processar sync_queue, resolver conflitos
-      console.log(`[SYNC] Device ${device_id}: ${operations.length} ops`);
-      message.ack();
-    } catch (err) {
-      console.error('[SYNC] Error:', err);
-      message.retry();
-    }
-  }
-}
-
-// ============================================================================
-// QUEUE CONSUMERS / CRONS - Comentados até implementação
-// ============================================================================
-
-// Sync Queue Consumer (desabilitado - implementar quando necessário)
-// export async function syncQueueConsumer(batch: MessageBatch<unknown>, env: Env): Promise<void> {
-//   for (const message of batch.messages) {
-//     try {
-//       const { device_id, operations } = message.body as { device_id: string; operations: any[] };
-//       // TODO: Processar sync_queue, resolver conflitos
-//       console.log(`[SYNC] Device ${device_id}: ${operations.length} ops`);
-//       message.ack();
-//     } catch (err) {
-//       console.error('[SYNC] Error:', err);
-//       message.retry();
-//     }
-//   }
-// }
-
-// Report Queue Consumer (desabilitado - implementar quando necessário)
-// export async function reportQueueConsumer(batch: MessageBatch<unknown>, env: Env): Promise<void> {
-//   for (const message of batch.messages) {
-//     try {
-//       const { type, params, recipient } = message.body as { type: string; params: any; recipient: string };
-//       // TODO: Gerar relatório PDF/Excel, enviar por email
-//       console.log(`[REPORT] ${type} for ${recipient}`);
-//       message.ack();
-//     } catch (err) {
-//       console.error('[REPORT] Error:', err);
-//       message.retry();
-//     }
-//   }
-// }
-
-// Daily Close Cron (desabilitado - implementar quando necessário)
-// export async function dailyClose(env: Env): Promise<void> {
-//   console.log('[CRON] Daily close started');
-//   // TODO: Fechar caixas abertos automaticamente, gerar relatórios diários
-// }
-
-// Sync Offline Cron (desabilitado - implementar quando necessário)
-// export async function syncOffline(env: Env): Promise<void> {
-//   console.log('[CRON] Offline sync triggered');
-//   // TODO: Enfileirar dispositivos offline para sync
-// }
-
 // Weekly Backup Cron: exporta todas as tabelas do D1 (JSON) para o
 // BACKUP_BUCKET no R2. Restauração: scripts/restore-d1-backup.mjs gera o SQL
 // de INSERTs a partir deste JSON (ver PRODUCAO-CLOUDFLARE.md).
@@ -3583,12 +3517,6 @@ export default {
       case 'pdv-fiscal':
         await fiscalQueueConsumer(batch, env);
         break;
-      // case 'pdv-sync':
-      //   await syncQueueConsumer(batch, env);
-      //   break;
-      // case 'pdv-reports':
-      //   await reportQueueConsumer(batch, env);
-      //   break;
       default:
         console.warn(`[QUEUE] Fila desconhecida: ${batch.queue}`);
         for (const message of batch.messages) message.ack();
