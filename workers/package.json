@@ -21,9 +21,9 @@
     "db:migrate": "cf d1 migrations apply pdv-master",
     "db:local": "cf d1 execute pdv-master --local --file=../backend/database/schema_d1.sql",
     "db:studio": "cf d1 execute pdv-master --local --command=\".schema\"",
-    "kv:create": "cf kv namespace create CACHE_KV && cf kv namespace create SESSION_KV && cf kv namespace create RATE_LIMIT_KV",
+    "kv:create": "cf kv namespace create RATE_LIMIT_KV",
     "r2:create": "cf r2 bucket create pdv-master-assets && cf r2 bucket create pdv-master-backups",
-    "queue:create": "cf queues create pdv-fiscal && cf queues create pdv-sync && cf queues create pdv-reports",
+    "queue:create": "cf queues create pdv-fiscal",
     "secret:jwt": "openssl rand -base64 48 | tr -d '\\n' | cf secret put JWT_SECRET",
     "migrate:data": "node ../scripts/migrate-supabase-to-d1.mjs ../supabase_data.sql --output-dir ../d1_batches",
     "import:batches": "for f in ../d1_batches/*.sql; do cf d1 query pdv-master --file=\"$f\"; done"
