@@ -8,7 +8,15 @@ import {
 import QRCode from 'qrcode';
 
 import { apiHelpers, Customer, Product } from '../../lib/api';
-import { enqueueSale, flushQueuedSales, countQueuedSales, isQueueableError } from '../../lib/offlineQueue';
+import {
+    enqueueSale,
+    flushQueuedSales,
+    countQueuedSales,
+    listRejectedSales,
+    discardRejectedSale,
+    isQueueableError,
+    type QueuedSale,
+} from '../../lib/offlineQueue';
 import { useAuth } from '../../contexts/AuthContext';
 import {
     IProduct, ICustomer, ISettings, ISale, ISaleItem, ISalePayment
@@ -56,6 +64,8 @@ export const PosPage: React.FC = () => {
     const [suggestions, setSuggestions] = useState<IProduct[]>([]);
     const [isOffline, setIsOffline] = useState(false);
     const [pendingSales, setPendingSales] = useState(0);
+    const [rejectedSales, setRejectedSales] = useState<QueuedSale[]>([]);
+    const [rejectedModalOpen, setRejectedModalOpen] = useState(false);
     const customerTerm = customerSearch.trim().toLowerCase();
     const documentTerm = customerTerm.replace(/\D/g, '');
     const isDocumentSearch = documentTerm.length >= 3 && /^[\d./\s-]+$/.test(customerTerm);
@@ -168,6 +178,7 @@ export const PosPage: React.FC = () => {
             }
             if (!cancelled) {
                 setPendingSales(await countQueuedSales(String(user.id)));
+                setRejectedSales(await listRejectedSales(String(user.id)));
             }
         };
         syncQueue();
@@ -674,6 +685,15 @@ export const PosPage: React.FC = () => {
                         <div className={`w-2 h-2 rounded-full ${isOffline ? 'bg-red-500 animate-pulse' : 'bg-emerald-500'}`}></div>
                         {isOffline ? 'OFFLINE' : 'SISTEMA ONLINE'}
                         {pendingSales > 0 && <span>• {pendingSales} na fila</span>}
+                        {rejectedSales.length > 0 && (
+                            <button
+                                type="button"
+                                onClick={() => setRejectedModalOpen(true)}
+                                className="ml-1 underline text-amber-300 hover:text-amber-200"
+                            >
+                                • {rejectedSales.length} rejeitada(s)
+                            </button>
+                        )}
                     </div>
                     <div className="hidden lg:flex items-center gap-3 text-[11px] text-blue-200 font-mono bg-blue-900/30 px-3 py-1.5 rounded-lg border border-blue-800/30">
                         <span className="opacity-50">CAIXA:</span>
@@ -1432,6 +1452,60 @@ export const PosPage: React.FC = () => {
                                 >
                                     Confirmar {cashRegister.genericType}
                                 </button>
+                            </div>
+                        </div>
+                    </ModalOverlay>
+                )
+            }
+
+            {
+                rejectedModalOpen && (
+                    <ModalOverlay label="Vendas offline rejeitadas" onClose={() => setRejectedModalOpen(false)}>
+                        <div className="bg-white rounded-3xl w-full max-w-xl shadow-2xl overflow-hidden">
+                            <div className="p-6 border-b border-slate-100 flex items-center justify-between">
+                                <div>
+                                    <h2 className="text-lg font-black text-slate-900">Vendas offline rejeitadas</h2>
+                                    <p className="text-xs text-slate-500 mt-0.5">
+                                        Estas vendas foram recusadas pela API (ex.: estoque ou preço alterado) e não bloqueiam o restante da fila.
+                                    </p>
+                                </div>
+                                <button
+                                    aria-label="Fechar vendas rejeitadas"
+                                    onClick={() => setRejectedModalOpen(false)}
+                                    className="p-2 hover:bg-slate-100 rounded-xl text-slate-500"
+                                >
+                                    <X size={20} />
+                                </button>
+                            </div>
+                            <div className="p-6 space-y-3 max-h-[60vh] overflow-y-auto">
+                                {rejectedSales.length === 0 ? (
+                                    <p className="text-sm text-slate-500 text-center py-4">Nenhuma venda rejeitada.</p>
+                                ) : (
+                                    rejectedSales.map((item) => (
+                                        <div key={item.requestId} className="border border-amber-200 bg-amber-50/50 rounded-2xl p-4 flex items-start justify-between gap-4">
+                                            <div className="min-w-0">
+                                                <p className="text-xs font-mono text-slate-500">
+                                                    ID {item.requestId.slice(0, 8)} • {new Date(item.queuedAt).toLocaleString('pt-BR')}
+                                                </p>
+                                                <p className="text-sm font-semibold text-red-700 mt-1 break-words">
+                                                    {item.lastError || 'Rejeitada pela API'}
+                                                </p>
+                                            </div>
+                                            <button
+                                                type="button"
+                                                onClick={async () => {
+                                                    await discardRejectedSale(item.requestId);
+                                                    const updated = user?.id ? await listRejectedSales(String(user.id)) : [];
+                                                    setRejectedSales(updated);
+                                                    if (updated.length === 0) setRejectedModalOpen(false);
+                                                }}
+                                                className="px-3 py-1.5 text-xs font-bold bg-red-600 text-white rounded-xl hover:bg-red-700 shrink-0"
+                                            >
+                                                Descartar
+                                            </button>
+                                        </div>
+                                    ))
+                                )}
                             </div>
                         </div>
                     </ModalOverlay>

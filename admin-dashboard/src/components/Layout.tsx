@@ -24,6 +24,8 @@ import {
   Sun,
 } from 'lucide-react';
 import { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { api } from '../lib/api';
 import { useToast } from './Toast';
 
 const STAFF_ROLES = ['ADMIN', 'MANAGER'];
@@ -53,6 +55,34 @@ export function Layout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
+  const queryClient = useQueryClient();
+  const isSuperAdmin = Boolean(user?.is_global && user?.role === 'SUPER_ADMIN');
+  const [activeTenantId, setActiveTenantId] = useState<string>(() => localStorage.getItem('active_tenant_id') || '');
+
+  const { data: tenantsData } = useQuery({
+    queryKey: ['layout-tenants'],
+    queryFn: async () => {
+      const res = await api.get<{ results: Array<{ id: string; fantasy_name?: string; corporate_name?: string; status?: string }> }>('/tenants?limit=100');
+      return res.data.results ?? [];
+    },
+    enabled: isSuperAdmin,
+    staleTime: 60_000,
+  });
+
+  const handleTenantChange = (tenantId: string) => {
+    setActiveTenantId(tenantId);
+    if (tenantId) {
+      localStorage.setItem('active_tenant_id', tenantId);
+    } else {
+      localStorage.removeItem('active_tenant_id');
+    }
+    queryClient.invalidateQueries();
+    toast({
+      title: 'Loja selecionada',
+      message: tenantId ? 'Contexto alterado para a loja selecionada.' : 'Usando loja padrão do usuário.',
+      type: 'info',
+    });
+  };
 
   const handleLogout = async () => {
     await logout();
@@ -137,6 +167,27 @@ export function Layout() {
             </div>
 
             <div className="flex items-center gap-3">
+              {isSuperAdmin && tenantsData && tenantsData.length > 0 && (
+                <div className="hidden md:flex items-center gap-1.5">
+                  <Building2 className="w-4 h-4 text-gray-500" />
+                  <select
+                    aria-label="Selecionar loja ativa"
+                    value={activeTenantId}
+                    onChange={(e) => handleTenantChange(e.target.value)}
+                    className="text-sm border border-gray-200 rounded-lg px-2.5 py-1.5 bg-gray-50 text-gray-700 focus:outline-none focus:ring-2 focus:ring-primary-500 max-w-[200px]"
+                  >
+                    <option value="">Loja padrão</option>
+                    {tenantsData
+                      .filter((t) => t.status === 'ACTIVE' || t.status === 'PENDING_SETUP')
+                      .map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.fantasy_name || t.corporate_name || t.id}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
+
               <button
                 className="p-2 rounded-lg hover:bg-gray-100"
                 onClick={() => setDarkMode(!darkMode)}
