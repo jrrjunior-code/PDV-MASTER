@@ -601,7 +601,14 @@ api.get('/users', async (c) => {
   query += ' ORDER BY name LIMIT ? OFFSET ?';
   params.push(parseInt(limit), parseInt(offset));
   const rows = await c.env.DB.prepare(query).bind(...params).all();
-  const countRow: any = await c.env.DB.prepare('SELECT COUNT(*) as total FROM users WHERE tenant_id = ?').bind(tenantId).first();
+  let countQuery = 'SELECT COUNT(*) as total FROM users WHERE tenant_id = ?';
+  const countParams: (string | number)[] = [tenantId];
+  if (search) {
+    countQuery += ' AND (name LIKE ? OR email LIKE ?)';
+    const term = `%${search}%`;
+    countParams.push(term, term);
+  }
+  const countRow: any = await c.env.DB.prepare(countQuery).bind(...countParams).first();
   return c.json({
     results: rows.results.map(normalizeUser),
     total: Number(countRow?.total ?? rows.results.length),
