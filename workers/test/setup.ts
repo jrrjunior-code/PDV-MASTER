@@ -1,47 +1,12 @@
 /**
- * Vitest Setup — Configuração global para testes
- * 
- * Este arquivo roda antes de todos os testes
+ * Vitest Setup — configuração global para testes (Node puro).
+ *
+ * Node 22 já oferece crypto/WebCrypto, TextEncoder e btoa/atob, então
+ * nenhum mock global é necessário (substituir globalThis.crypto quebra
+ * em Node >= 20, onde a propriedade é getter-only).
  */
 
 import { beforeAll, afterAll, vi } from 'vitest';
-
-// Mock global de crypto para JWT
-globalThis.crypto = {
-  ...globalThis.crypto,
-  randomUUID: () => 'test-uuid-' + Math.random().toString(36).slice(2),
-  subtle: {
-    importKey: vi.fn(),
-    sign: vi.fn(),
-    verify: vi.fn(),
-    digest: vi.fn(),
-    generateKey: vi.fn(),
-    deriveKey: vi.fn(),
-    deriveBits: vi.fn(),
-    encrypt: vi.fn(),
-    decrypt: vi.fn(),
-    wrapKey: vi.fn(),
-    unwrapKey: vi.fn()
-  },
-  getRandomValues: (arr: any) => {
-    for (let i = 0; i < arr.length; i++) {
-      arr[i] = Math.floor(Math.random() * 256);
-    }
-    return arr;
-  }
-} as any;
-
-// Mock de TextEncoder/TextDecoder
-globalThis.TextEncoder = class TextEncoder {
-  encode(str: string) { return new Uint8Array(Buffer.from(str, 'utf-8')); }
-};
-globalThis.TextDecoder = class TextDecoder {
-  decode(bytes: Uint8Array) { return Buffer.from(bytes).toString('utf-8'); }
-};
-
-// Mock de btoa/atob (não disponíveis no Node.js test environment)
-globalThis.btoa = (str: string) => Buffer.from(str, 'binary').toString('base64');
-globalThis.atob = (str: string) => Buffer.from(str, 'base64').toString('binary');
 
 // Silencia console.log durante testes (opcional)
 const originalLog = console.log;
@@ -67,13 +32,13 @@ export function createTestToken(payload: Record<string, any>, secret = 'test-sec
   const header = { alg: 'HS256', typ: 'JWT' };
   const now = Math.floor(Date.now() / 1000);
   const claims = { ...payload, iat: now, exp: now + 3600 };
-  
+
   const encode = (obj: any) => Buffer.from(JSON.stringify(obj)).toString('base64url');
   const signingInput = `${encode(header)}.${encode(claims)}`;
-  
+
   // Simula assinatura HMAC-SHA256
   const signature = 'test-signature';
-  
+
   return `${signingInput}.${signature}`;
 }
 

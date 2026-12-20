@@ -8,6 +8,7 @@ import {
 import QRCode from 'qrcode';
 
 import { apiHelpers, Customer, Product } from '../../lib/api';
+import { enqueueSale, flushQueuedSales, countQueuedSales, isQueueableError } from '../../lib/offlineQueue';
 import { useAuth } from '../../contexts/AuthContext';
 import {
     IProduct, ICustomer, ISettings, ISale, ISaleItem, ISalePayment
@@ -54,6 +55,7 @@ export const PosPage: React.FC = () => {
     const [search, setSearch] = useState('');
     const [suggestions, setSuggestions] = useState<IProduct[]>([]);
     const [isOffline, setIsOffline] = useState(false);
+    const [pendingSales, setPendingSales] = useState(0);
     const customerTerm = customerSearch.trim().toLowerCase();
     const documentTerm = customerTerm.replace(/\D/g, '');
     const isDocumentSearch = documentTerm.length >= 3 && /^[\d.\/\s-]+$/.test(customerTerm);
@@ -149,6 +151,29 @@ export const PosPage: React.FC = () => {
             window.removeEventListener('offline', updateOnlineStatus);
         };
     }, []);
+
+    // Fila offline: sincroniza vendas pendentes na montagem e ao voltar a conexão.
+    useEffect(() => {
+        if (!user?.id) return;
+        let cancelled = false;
+        const syncQueue = async () => {
+            if (navigator.onLine) {
+                const result = await flushQueuedSales(String(user.id), (payload) => apiHelpers.createSale(payload));
+                if (!cancelled && result.sent > 0) {
+                    setSaleNotice(`${result.sent} venda(s) offline sincronizada(s).`);
+                }
+            }
+            if (!cancelled) {
+                setPendingSales(await countQueuedSales(String(user.id)));
+            }
+        };
+        syncQueue();
+        window.addEventListener('online', syncQueue);
+        return () => {
+            cancelled = true;
+            window.removeEventListener('online', syncQueue);
+        };
+    }, [user?.id]);
 
     // Focus no campo de busca quando nenhum modal está aberto
     useEffect(() => {
@@ -331,23 +356,42 @@ export const PosPage: React.FC = () => {
         setSaleNotice('');
         setProcessing(true);
 
+        const salePayload = {
+            requestId: crypto.randomUUID(),
+            registerId: cashRegister.register.id,
+            items: cartControl.cart.map(item => ({
+                productId: item.id,
+                quantity: item.qty,
+                price: item.price,
+                discount: item.discount ?? 0,
+            })),
+            discount: cartControl.globalDiscount ?? undefined,
+            customerId: selectedCustomer?.id,
+            paymentMethod: payments && payments.length > 0 ? payments[0].method : method,
+            payments,
+            notes: selectedCustomer ? `Cliente: ${selectedCustomer.name}` : undefined,
+        };
+        const clearAfterOfflineSale = () => {
+            cartControl.clearCart();
+            setSelectedCustomer(null);
+            setActiveModal('NONE');
+            setPaymentSubView('METHODS');
+            setPixData(null);
+            setReceiptType('RECIBO');
+        };
+
+        if (isOffline || !navigator.onLine) {
+            await enqueueSale(salePayload, String(user.id));
+            setPendingSales(await countQueuedSales(String(user.id)));
+            setProcessing(false);
+            clearAfterOfflineSale();
+            setSaleNotice('Sem conexão: venda salva na fila offline e será sincronizada automaticamente.');
+            return;
+        }
+
         let saleData: ISale | null = null;
         try {
-            const response = await apiHelpers.createSale({
-                requestId: crypto.randomUUID(),
-                registerId: cashRegister.register.id,
-                items: cartControl.cart.map(item => ({
-                    productId: item.id,
-                    quantity: item.qty,
-                    price: item.price,
-                    discount: item.discount ?? 0,
-                })),
-                discount: cartControl.globalDiscount ?? undefined,
-                customerId: selectedCustomer?.id,
-                paymentMethod: payments && payments.length > 0 ? payments[0].method : method,
-                payments,
-                notes: selectedCustomer ? `Cliente: ${selectedCustomer.name}` : undefined,
-            });
+            const response = await apiHelpers.createSale(salePayload);
 
             const snapshot = response.data ?? {};
             const sale = snapshot.sale ?? snapshot;
@@ -380,6 +424,14 @@ export const PosPage: React.FC = () => {
                 };
             }
         } catch (error: any) {
+            if (isQueueableError(error)) {
+                await enqueueSale(salePayload, String(user.id));
+                setPendingSales(await countQueuedSales(String(user.id)));
+                setProcessing(false);
+                clearAfterOfflineSale();
+                setSaleNotice('Falha de conexão: venda salva na fila offline e será sincronizada automaticamente.');
+                return;
+            }
             setProcessing(false);
             const message = error?.response?.data?.error || error?.message || 'Falha ao registrar a venda.';
             showAlert(
@@ -618,6 +670,7 @@ export const PosPage: React.FC = () => {
                     <div className={`hidden md:flex items-center gap-2 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest shadow-inner ${isOffline ? 'bg-red-500/10 text-red-400 border border-red-500/20' : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'}`}>
                         <div className={`w-2 h-2 rounded-full ${isOffline ? 'bg-red-500 animate-pulse' : 'bg-emerald-500'}`}></div>
                         {isOffline ? 'OFFLINE' : 'SISTEMA ONLINE'}
+                        {pendingSales > 0 && <span>• {pendingSales} na fila</span>}
                     </div>
                     <div className="hidden lg:flex items-center gap-3 text-[11px] text-blue-200 font-mono bg-blue-900/30 px-3 py-1.5 rounded-lg border border-blue-800/30">
                         <span className="opacity-50">CAIXA:</span>

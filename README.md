@@ -37,7 +37,8 @@ Os testes de integração precisam de PostgreSQL de desenvolvimento com permiss�
 
 ## Guias
 
-- [Instalação, produção e backup](PRODUCAO.md)
+- [Produção na Cloudflare (stack canônica)](PRODUCAO-CLOUDFLARE.md)
+- [Instalação, produção e backup do legado Docker](PRODUCAO.md)
 - [Fila offline e IndexedDB](FILA-OFFLINE.md)
 - [Validação do Kardex](VALIDACAO-KARDEX.md)
 - [Validação dos relatórios](VALIDACAO-RELATORIOS.md)

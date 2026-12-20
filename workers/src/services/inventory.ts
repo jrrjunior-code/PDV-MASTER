@@ -252,12 +252,13 @@ export class InventoryService {
   async getLowStockProducts(): Promise<Array<{
     id: string; code: string; name: string; stock: number; min_stock: number; unit: string;
   }>> {
-    return this.db.prepare(`
+    const result = await this.db.prepare(`
       SELECT id, code, name, stock, min_stock, unit
       FROM products
       WHERE is_active = 1 AND stock <= min_stock AND tenant_id = ?
       ORDER BY (stock - min_stock) ASC
-    `).bind(this.tenantId).all();
+    `).bind(this.tenantId).all<{ id: string; code: string; name: string; stock: number; min_stock: number; unit: string }>();
+    return result.results;
   }
 
   async getInventoryValue(): Promise<{ total_cost: number; total_items: number; product_count: number }> {

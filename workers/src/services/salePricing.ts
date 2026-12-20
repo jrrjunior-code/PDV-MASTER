@@ -16,6 +16,7 @@ export interface RequestedSaleItem {
 
 export interface StockedProduct {
   id: string;
+  code?: string;
   name: string;
   stock: number;
   price: number;

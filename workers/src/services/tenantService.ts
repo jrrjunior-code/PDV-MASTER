@@ -287,13 +287,13 @@ export class TenantService {
   } = {}): Promise<{ results: Tenant[]; total: number }> {
     const { limit = 50, offset = 0, status, search } = params;
     let where = 'WHERE 1=1';
-    const params: (string | number)[] = [];
+    const bindParams: (string | number)[] = [];
 
-    if (status) { where += ' AND status = ?'; params.push(status); }
+    if (status) { where += ' AND status = ?'; bindParams.push(status); }
     if (search) {
       where += ' AND (corporate_name LIKE ? OR fantasy_name LIKE ? OR cnpj LIKE ? OR slug LIKE ?)';
       const term = `%${search}%`;
-      params.push(term, term, term, term);
+      bindParams.push(term, term, term, term);
     }
 
     const safeLimit = Math.min(Math.max(limit, 1), 200);
@@ -301,13 +301,13 @@ export class TenantService {
 
     const rows = await this.masterDb.prepare(
       `SELECT * FROM tenants ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`
-    ).bind(...params, safeLimit, safeOffset).all();
+    ).bind(...bindParams, safeLimit, safeOffset).all();
 
     const countRow = await this.masterDb.prepare(
       `SELECT COUNT(*) as total FROM tenants ${where}`
-    ).bind(...params).first();
+    ).bind(...bindParams).first<{ total: number }>();
 
-    return { results: rows.results as Tenant[], total: Number(countRow?.total ?? 0) };
+    return { results: rows.results as unknown as Tenant[], total: Number(countRow?.total ?? 0) };
   }
 
   async getTenantWithAssignment(tenantId: string, globalUserId: string): Promise<TenantWithAssignment | null> {
@@ -350,7 +350,7 @@ export class TenantService {
 
   async getTenantSettings(tenantId: string): Promise<Record<string, any>> {
     const rows = await this.masterDb.prepare('SELECT key, value FROM tenant_settings WHERE tenant_id = ?')
-      .bind(tenantId).all();
+      .bind(tenantId).all<{ key: string; value: string }>();
     const result: Record<string, any> = {};
     for (const row of rows.results) {
       try { result[row.key] = JSON.parse(row.value); } catch { result[row.key] = row.value; }

@@ -73,7 +73,7 @@
   },
 
   "triggers": {
-    "crons": []
+    "crons": ["0 3 * * 1"]
   },
 
   "placement": { "mode": "smart" },

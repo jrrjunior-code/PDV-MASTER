@@ -16,8 +16,10 @@ import { logger } from 'hono/logger';
 import { prettyJSON } from 'hono/pretty-json';
 import { HTTPException } from 'hono/http-exception';
 import { verify } from 'hono/jwt';
-import { authMiddleware, requirePermission, requireAnyPermission, requireRole, generateTokens, refreshAccessToken, invalidateUserTokens, AuthContext, AuthUser } from './middleware/auth';
-import { tenantMiddleware, getTenantId, AppMultiTenantContext } from './middleware/tenant';
+import { authMiddleware, requirePermission, requireAnyPermission, requireRole, generateTokens, refreshAccessToken, invalidateUserTokens } from './middleware/auth';
+import type { AuthContext, AuthUser, JWTPayload } from './middleware/auth';
+import { tenantMiddleware, getTenantId } from './middleware/tenant';
+import type { AppMultiTenantContext } from './middleware/tenant';
 import { InventoryService } from './services/inventory';
 import { CashRegisterService } from './services/cashRegister';
 import { hashPassword, verifyPassword } from './services/auth';
@@ -442,7 +444,7 @@ authPublic.get('/validate', async (c) => {
   try {
     const payload = await verify(token, c.env.JWT_SECRET, {
       alg: 'HS256', iss: c.env.JWT_ISSUER, aud: c.env.JWT_AUDIENCE
-    }) as JWTPayload;
+    }) as unknown as JWTPayload;
     let user = await c.env.DB.prepare('SELECT id, is_active, token_version FROM users WHERE id = ?')
       .bind(payload.sub).first();
     if (!user) {
@@ -465,7 +467,7 @@ authPublic.post('/logout', async (c) => {
   try {
     const payload = await verify(token, c.env.JWT_SECRET, {
       alg: 'HS256', iss: c.env.JWT_ISSUER, aud: c.env.JWT_AUDIENCE
-    }) as JWTPayload;
+    }) as unknown as JWTPayload;
     await invalidateUserTokens(payload.sub, c.env.DB);
   } catch {
     // Ignore invalid token
@@ -2670,7 +2672,7 @@ legacyAuth.post('/auth/logout', async (c) => {
   if (authHeader?.startsWith('Bearer ')) {
     const token = authHeader.slice(7);
     try {
-      const payload = await verify(token, c.env.JWT_SECRET, { alg: 'HS256', iss: c.env.JWT_ISSUER, aud: c.env.JWT_AUDIENCE }) as JWTPayload;
+      const payload = await verify(token, c.env.JWT_SECRET, { alg: 'HS256', iss: c.env.JWT_ISSUER, aud: c.env.JWT_AUDIENCE }) as unknown as JWTPayload;
       await invalidateUserTokens(payload.sub, c.env.DB);
     } catch {}
   }
@@ -2968,14 +2970,14 @@ tenantRoutes.use('/tenants', async (c, next) => {
   if (!user.is_global || user.role !== 'SUPER_ADMIN') {
     return c.json({ error: 'Acesso restrito a SUPER_ADMIN global' }, 403);
   }
-  await next();
+  return next();
 });
 tenantRoutes.use('/tenants/*', async (c, next) => {
   const user = c.get('user');
   if (!user.is_global || user.role !== 'SUPER_ADMIN') {
     return c.json({ error: 'Acesso restrito a SUPER_ADMIN global' }, 403);
   }
-  await next();
+  return next();
 });
 
 // List all tenants
@@ -3331,7 +3333,7 @@ tenantRoutes.delete('/tenants/:id/users/:globalUserId', async (c) => {
 // Get tenant settings
 tenantRoutes.get('/tenants/:id/settings', async (c) => {
   const id = c.req.param('id');
-  const rows = await c.env.MASTER_DB.prepare('SELECT key, value FROM tenant_settings WHERE tenant_id = ?').bind(id).all();
+  const rows = await c.env.MASTER_DB.prepare('SELECT key, value FROM tenant_settings WHERE tenant_id = ?').bind(id).all<{ key: string; value: string }>();
   const result: Record<string, any> = {};
   for (const row of rows.results) {
     try { result[row.key] = JSON.parse(row.value); } catch { result[row.key] = row.value; }
@@ -3509,11 +3511,45 @@ export async function syncQueueConsumer(batch: MessageBatch<unknown>, env: Env):
 //   // TODO: Enfileirar dispositivos offline para sync
 // }
 
-// Weekly Backup Cron (desabilitado - implementar quando necessário)
-// export async function weeklyBackup(env: Env): Promise<void> {
-//   console.log('[CRON] Weekly backup started');
-//   // TODO: Export D1 para SQL, upload para R2 BACKUP_BUCKET
-// }
+// Weekly Backup Cron: exporta todas as tabelas do D1 (JSON) para o
+// BACKUP_BUCKET no R2. Restauração: scripts/restore-d1-backup.mjs gera o SQL
+// de INSERTs a partir deste JSON (ver PRODUCAO-CLOUDFLARE.md).
+export async function weeklyBackup(env: Env): Promise<void> {
+  console.log('[CRON] Weekly backup started');
+  const startedAt = new Date();
+  const { results: tableRows } = await env.DB.prepare(`
+    SELECT name FROM sqlite_master
+    WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%\\_fts%' ESCAPE '\\'
+      AND name != 'd1_migrations'
+    ORDER BY name
+  `).all<{ name: string }>();
+
+  const tables: Record<string, unknown[]> = {};
+  for (const { name } of tableRows) {
+    try {
+      const { results } = await env.DB.prepare(`SELECT * FROM "${name}" LIMIT 100000`).all();
+      tables[name] = results;
+    } catch (err) {
+      console.error(`[CRON] Backup: falha ao exportar tabela ${name}:`, err);
+      tables[name] = [];
+    }
+  }
+
+  const payload = {
+    exportedAt: startedAt.toISOString(),
+    source: 'pdv-master-prod',
+    format: 'pdv-d1-backup-v1',
+    tables,
+  };
+  const date = startedAt.toISOString().slice(0, 10);
+  const key = `d1-backup/${date}/backup-${startedAt.toISOString().replace(/[:.]/g, '-')}.json`;
+  await env.BACKUP_BUCKET.put(key, JSON.stringify(payload), {
+    httpMetadata: { contentType: 'application/json' },
+    customMetadata: { exportedAt: payload.exportedAt, source: payload.source },
+  });
+  const totalRows = Object.values(tables).reduce((acc, rows) => acc + rows.length, 0);
+  console.log(`[CRON] Weekly backup done: ${key} (${Object.keys(tables).length} tabelas, ${totalRows} linhas)`);
+}
 
 // ============================================================================
 // ERROR HANDLING
@@ -3559,21 +3595,13 @@ export default {
     }
   },
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
-    // Crons desabilitados até implementação
-    // switch (controller.cron) {
-    //   case '0 2 * * *':
-    //     await dailyClose(env);
-    //     break;
-    //   case '0 */6 * * *':
-    //     await syncOffline(env);
-    //     break;
-    //   case '0 3 * * 7':
-    //     await weeklyBackup(env);
-    //     break;
-    //   default:
-    //     console.warn(`[CRON] Expressão não mapeada: ${controller.cron}`);
-    // }
-    console.log(`[CRON] Trigger received: ${controller.cron} (no handler)`);
+    switch (controller.cron) {
+      case '0 3 * * 1':
+        await weeklyBackup(env);
+        break;
+      default:
+        console.warn(`[CRON] Expressão não mapeada: ${controller.cron}`);
+    }
   },
 } satisfies ExportedHandler<Env>;
 

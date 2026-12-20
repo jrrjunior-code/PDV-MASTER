@@ -10,7 +10,7 @@ const KEY_LEN = 32;
 
 function toBase64(bytes: Uint8Array): string {
   let binary = '';
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i] ?? 0);
   return btoa(binary);
 }
 
@@ -40,7 +40,7 @@ async function derive(password: string, salt: Uint8Array, iterations: number): P
 function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  for (let i = 0; i < a.length; i++) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
   return diff === 0;
 }
 
@@ -55,12 +55,12 @@ export async function verifyPassword(password: string, stored: string | null | u
   const parts = stored.split('$');
   if (parts.length !== 4 || parts[0] !== 'pbkdf2') return false;
 
-  const iterations = Number(parts[1]);
+  const iterations = Number(parts[1] ?? 0);
   if (!Number.isFinite(iterations) || iterations <= 0) return false;
 
   try {
-    const salt = fromBase64(parts[2]);
-    const expected = fromBase64(parts[3]);
+    const salt = fromBase64(parts[2] ?? '');
+    const expected = fromBase64(parts[3] ?? '');
     const actual = await derive(password, salt, iterations);
     return timingSafeEqual(actual, expected);
   } catch {

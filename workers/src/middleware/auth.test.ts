@@ -6,6 +6,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { 
   authMiddleware, 
   requirePermission, 
+  requireAnyPermission,
   requireRole, 
   requireOwnershipOrAdmin,
   generateTokens,
@@ -56,7 +57,7 @@ const createMockContext = (user: any = null, permissions: Permission[] = []) => 
   req: { header: vi.fn() },
   json: vi.fn((data, status) => ({ data, status })),
   error: vi.fn()
-});
+}) as any;
 
 describe('Auth Helpers', () => {
   describe('ROLE_PERMISSIONS', () => {
@@ -64,7 +65,7 @@ describe('Auth Helpers', () => {
       expect(ROLE_PERMISSIONS.ADMIN).toContain('users:delete');
       expect(ROLE_PERMISSIONS.ADMIN).toContain('settings:update');
       expect(ROLE_PERMISSIONS.ADMIN).toContain('audit:read');
-      expect(ROLE_PERMISSIONS.ADMIN.length).toBe(27);
+      expect(ROLE_PERMISSIONS.ADMIN.length).toBe(31);
     });
 
     it('deve ter permissões corretas para MANAGER', () => {
@@ -72,14 +73,14 @@ describe('Auth Helpers', () => {
       expect(ROLE_PERMISSIONS.MANAGER).toContain('customers:credit');
       expect(ROLE_PERMISSIONS.MANAGER).not.toContain('users:delete');
       expect(ROLE_PERMISSIONS.MANAGER).not.toContain('settings:update');
-      expect(ROLE_PERMISSIONS.MANAGER.length).toBe(20);
+      expect(ROLE_PERMISSIONS.MANAGER.length).toBe(24);
     });
 
     it('deve ter permissões corretas para CASHIER', () => {
       expect(ROLE_PERMISSIONS.CASHIER).toContain('sales:create');
       expect(ROLE_PERMISSIONS.CASHIER).toContain('products:read');
       expect(ROLE_PERMISSIONS.CASHIER).not.toContain('products:update');
-      expect(ROLE_PERMISSIONS.CASHIER.length).toBe(13);
+      expect(ROLE_PERMISSIONS.CASHIER.length).toBe(8);
     });
   });
 
@@ -147,8 +148,8 @@ describe('Token Functions', () => {
     name: 'Test', 
     email: 'test@test.com', 
     role: 'CASHIER' as UserRole, 
-    is_active: 1, 
-    must_change_password: 0, 
+    is_active: true, 
+    must_change_password: false, 
     token_version: 0 
   };
 

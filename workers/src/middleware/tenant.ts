@@ -9,9 +9,9 @@
  */
 
 import { createMiddleware } from 'hono/factory';
-import { Context, Next } from 'hono';
+import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { authMiddleware, AuthContext, AuthUser } from './auth';
+import type { AuthContext, Permission } from './auth';
 
 // ============================================================================
 // TYPES
@@ -180,7 +180,7 @@ export function requireTenantRole(c: Context<{ Variables: AppMultiTenantContext 
  */
 export function requireTenantPermission(c: Context<{ Variables: AppMultiTenantContext }>, permission: string): void {
   const perms = c.get('permissions') ?? [];
-  if (!perms.includes(permission)) {
+  if (!perms.includes(permission as Permission)) {
     throw new HTTPException(403, { message: `Permissão negada no tenant: ${permission}` });
   }
 }
@@ -263,5 +263,3 @@ export function withTenantParam(c: Context<{ Variables: AppMultiTenantContext }>
   }
   return { sql: query + ' WHERE tenant_id = ?', params: [tenantId] };
 }
-
-export type { MultiTenantEnv };

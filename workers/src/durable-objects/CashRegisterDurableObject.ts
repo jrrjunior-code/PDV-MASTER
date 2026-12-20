@@ -53,7 +53,7 @@ export class CashRegisterDurableObject extends DurableObject<Env> {
   private state: CashRegisterState;
   private websockets: Set<WebSocket> = new Set();
   private lockHolder: string | null = null;
-  private lockTimeout: number | null = null;
+  private lockTimeout: ReturnType<typeof setTimeout> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -169,7 +169,7 @@ export class CashRegisterDurableObject extends DurableObject<Env> {
   private async handleOpen(request: Request): Promise<Response> {
     if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405 });
     
-    const { operator_id, opening_balance, description } = await request.json();
+    const { operator_id, opening_balance, description } = await request.json() as { operator_id: string; opening_balance: number; description?: string };
     
     if (this.state.status !== 'CLOSED') {
       return this.errorResponse('Caixa não está fechado', 409);
@@ -213,7 +213,7 @@ export class CashRegisterDurableObject extends DurableObject<Env> {
   private async handleClose(request: Request): Promise<Response> {
     if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405 });
     
-    const { operator_id, user_counted, description } = await request.json();
+    const { operator_id, user_counted, description } = await request.json() as { operator_id: string; user_counted: number; description?: string };
     
     if (this.state.status !== 'OPEN' && this.state.status !== 'COUNTING') {
       return this.errorResponse('Caixa não está aberto', 409);
@@ -244,7 +244,7 @@ export class CashRegisterDurableObject extends DurableObject<Env> {
       status: 'CLOSED',
       closed_at: now,
       final_count: user_counted,
-      system_calculated,
+      system_calculated: systemCalculated,
       user_counted,
       difference,
       version: this.state.version + 1
@@ -260,7 +260,7 @@ export class CashRegisterDurableObject extends DurableObject<Env> {
   private async handleTransaction(request: Request): Promise<Response> {
     if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405 });
     
-    const { type, amount, description, operator_id, reference_id } = await request.json();
+    const { type, amount, description, operator_id } = await request.json() as { type: PendingTransaction['type']; amount: number; description: string; operator_id: string; reference_id?: string };
     
     if (this.state.status !== 'OPEN') {
       return this.errorResponse('Caixa não está aberto', 409);
@@ -308,7 +308,7 @@ export class CashRegisterDurableObject extends DurableObject<Env> {
   private async handleLock(request: Request): Promise<Response> {
     if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405 });
     
-    const { operator_id, operation, ttl = 30000 } = await request.json(); // TTL default 30s
+    const { operator_id, ttl = 30000 } = await request.json() as { operator_id: string; operation?: string; ttl?: number }; // TTL default 30s
     
     if (this.lockHolder && this.lockHolder !== operator_id) {
       return this.errorResponse('Caixa bloqueado por outro operador', 409);
@@ -348,7 +348,7 @@ export class CashRegisterDurableObject extends DurableObject<Env> {
   private async handleUnlock(request: Request): Promise<Response> {
     if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405 });
     
-    const { operator_id } = await request.json();
+    const { operator_id } = await request.json() as { operator_id: string };
     
     if (this.lockHolder !== operator_id) {
       return this.errorResponse('Não é o detentor do lock', 403);
@@ -390,7 +390,7 @@ export class CashRegisterDurableObject extends DurableObject<Env> {
     }
 
     const pair = new WebSocketPair();
-    const [client, server] = Object.values(pair);
+    const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
 
     server.accept();
     this.websockets.add(server);

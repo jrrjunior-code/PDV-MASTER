@@ -14,15 +14,15 @@
 
 import { createMiddleware } from 'hono/factory';
 import { verify } from 'hono/jwt';
-import { D1Database } from '@cloudflare/workers-types';
-import { Context, Next } from 'hono';
+import type { D1Database } from '@cloudflare/workers-types';
+import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 
 // ============================================================================
 // TIPOS
 // ============================================================================
 
-export type UserRole = 'ADMIN' | 'CASHIER' | 'MANAGER';
+export type UserRole = 'ADMIN' | 'CASHIER' | 'MANAGER' | 'SUPER_ADMIN';
 
 export interface JWTPayload {
   sub: string;           // user.id
@@ -95,8 +95,20 @@ export interface Env {
 // MAPEAMENTO ROLE â†’ PERMISSÃ•ES
 // ============================================================================
 
-const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
+export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
   ADMIN: [
+    'sales:create', 'sales:read', 'sales:cancel', 'sales:fiscal',
+    'products:create', 'products:read', 'products:update', 'products:delete', 'products:stock',
+    'customers:create', 'customers:read', 'customers:update', 'customers:delete', 'customers:credit',
+    'cash_register:open', 'cash_register:close', 'cash_register:supply', 'cash_register:bleed', 'cash_register:read',
+    'financial:create', 'financial:read', 'financial:update', 'financial:delete',
+    'reports:read',
+    'settings:read', 'settings:update',
+    'users:create', 'users:read', 'users:update', 'users:delete',
+    'audit:read'
+  ],
+  // SUPER_ADMIN global: mesmo conjunto do ADMIN (gerido via is_global/tenant)
+  SUPER_ADMIN: [
     'sales:create', 'sales:read', 'sales:cancel', 'sales:fiscal',
     'products:create', 'products:read', 'products:update', 'products:delete', 'products:stock',
     'customers:create', 'customers:read', 'customers:update', 'customers:delete', 'customers:credit',
@@ -149,7 +161,7 @@ export const authMiddleware = createMiddleware<{ Bindings: Env; Variables: AuthC
         alg: 'HS256',
         iss: c.env.JWT_ISSUER,
         aud: c.env.JWT_AUDIENCE
-      }) as JWTPayload;
+      }) as unknown as JWTPayload;
     } catch (err) {
       if (err instanceof Error && err.message.includes('expired')) {
         return c.json({ error: 'Token expirado' }, 401);
@@ -201,7 +213,7 @@ export const authMiddleware = createMiddleware<{ Bindings: Env; Variables: AuthC
     const rolePermissions = ROLE_PERMISSIONS[user.role] ?? (isGlobal ? ROLE_PERMISSIONS.ADMIN : []);
     c.set('permissions', rolePermissions);
 
-    await next();
+    return next();
   }
 );
 
@@ -213,7 +225,7 @@ export const authMiddleware = createMiddleware<{ Bindings: Env; Variables: AuthC
  * Verifica se usuÃ¡rio tem permissÃ£o especÃ­fica
  * Uso: requirePermission(c, 'products:delete')
  */
-export function requirePermission(c: Context<{ Variables: AuthContext }>, permission: Permission): void {
+export function requirePermission(c: Context<any, any, any>, permission: Permission): void {
   const perms = c.get('permissions');
   if (!perms.includes(permission)) {
     throw new HTTPException(403, { message: `Permissão negada: ${permission}` });
@@ -223,7 +235,7 @@ export function requirePermission(c: Context<{ Variables: AuthContext }>, permis
 /**
  * Verifica se usuÃ¡rio tem uma das permissÃµes (OR)
  */
-export function requireAnyPermission(c: Context<{ Variables: AuthContext }>, permissions: Permission[]): void {
+export function requireAnyPermission(c: Context<any, any, any>, permissions: Permission[]): void {
   const perms = c.get('permissions');
   if (!permissions.some(p => perms.includes(p))) {
     throw new HTTPException(403, { message: `Permissão negada: requer uma de [${permissions.join(', ')}]` });
@@ -233,9 +245,9 @@ export function requireAnyPermission(c: Context<{ Variables: AuthContext }>, per
 /**
  * Verifica role mÃ­nimo (hierarquia: ADMIN > MANAGER > CASHIER)
  */
-export function requireRole(c: Context<{ Variables: AuthContext }>, minRole: UserRole): void {
+export function requireRole(c: Context<any, any, any>, minRole: UserRole): void {
   const user = c.get('user');
-  const hierarchy: UserRole[] = ['CASHIER', 'MANAGER', 'ADMIN'];
+  const hierarchy: UserRole[] = ['CASHIER', 'MANAGER', 'ADMIN', 'SUPER_ADMIN'];
   const userLevel = hierarchy.indexOf(user.role);
   const requiredLevel = hierarchy.indexOf(minRole);
   if (userLevel < requiredLevel) {
@@ -248,7 +260,7 @@ export function requireRole(c: Context<{ Variables: AuthContext }>, minRole: Use
  * Uso: requireOwnershipOrAdmin(c, resourceUserId, 'users:update')
  */
 export function requireOwnershipOrAdmin(
-  c: Context<{ Variables: AuthContext }>,
+  c: Context<any, any, any>,
   resourceUserId: string,
   adminPermission: Permission
 ): void {
@@ -275,7 +287,7 @@ export const optionalAuthMiddleware = createMiddleware<{ Bindings: Env; Variable
         alg: 'HS256',
         iss: c.env.JWT_ISSUER,
         aud: c.env.JWT_AUDIENCE
-      }) as JWTPayload;
+      }) as unknown as JWTPayload;
 
       const user = await c.env.DB.prepare(`
         SELECT id, name, email, role, is_active, must_change_password, token_version
@@ -334,7 +346,7 @@ export async function generateTokens(
   };
 
   const [access_token, refresh_token] = await Promise.all([
-    new SignJWT(accessPayload)
+    new SignJWT({ ...accessPayload })
       .setProtectedHeader({ alg: 'HS256' })
       .setIssuer(env.JWT_ISSUER)
       .setAudience(env.JWT_AUDIENCE)
@@ -371,7 +383,7 @@ export async function refreshAccessToken(
       alg: 'HS256',
       iss: env.JWT_ISSUER,
       aud: env.JWT_AUDIENCE
-    }) as JWTPayload & { type: string };
+    }) as unknown as JWTPayload & { type: string };
 
     if (payload.type !== 'refresh') return null;
 
@@ -420,7 +432,7 @@ export async function invalidateUserTokens(userId: string, db: D1Database): Prom
 // Para simplicidade, aqui estÃ¡ uma implementaÃ§Ã£o mÃ­nima de HS256:
 function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i] ?? 0);
   return btoa(binary).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
 }
 

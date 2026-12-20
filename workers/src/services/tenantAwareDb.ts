@@ -5,7 +5,7 @@
  * automaticamente em WHERE, INSERT, UPDATE, DELETE.
  */
 
-import { D1Database, D1PreparedStatement, D1Result } from '@cloudflare/workers-types';
+import type { D1Database, D1PreparedStatement, D1Result, D1ExecResult } from '@cloudflare/workers-types';
 
 export class TenantAwareDB {
   constructor(
@@ -40,7 +40,7 @@ export class TenantAwareDB {
 
   // Delegate other methods
   dump(): Promise<ArrayBuffer> { return this.db.dump(); }
-  exec(sql: string): Promise<D1Result> { return this.db.exec(sql); }
+  exec(sql: string): Promise<D1ExecResult> { return this.db.exec(sql); }
 }
 
 /**

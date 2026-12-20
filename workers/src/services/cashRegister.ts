@@ -177,9 +177,11 @@ export class CashRegisterService {
 
     if (results.some(r => !r.success)) throw new Error('Falha ao cancelar transação');
 
+    // Auditoria neutra: o delta de reversão já foi aplicado acima; registrar o
+    // valor como ADJUSTMENT somaria o montante de novo, anulando o cancelamento.
     await this.recordTransaction({
-      register_id: registerId, type: 'ADJUSTMENT', amount: lastTx.amount,
-      description: `Cancelamento de ${lastTx.type} (tx: ${lastTx.id.slice(0,8)})`,
+      register_id: registerId, type: 'ADJUSTMENT', amount: 0,
+      description: `Cancelamento de ${lastTx.type} no valor de R$ ${lastTx.amount.toFixed(2)} (tx: ${lastTx.id.slice(0,8)})`,
       operator_id: operatorId, tenant_id: tid
     });
   }
@@ -225,12 +227,13 @@ export class CashRegisterService {
   }
 
   async getTransactionSummary(registerId: string): Promise<any[]> {
-    return this.db.prepare(`
+    const result = await this.db.prepare(`
       SELECT type, COUNT(*) as count, SUM(amount) as total_amount
       FROM cash_transactions
       WHERE register_id = ? AND tenant_id = ?
       GROUP BY type ORDER BY type
     `).bind(registerId, this.tid()).all<any>();
+    return result.results;
   }
 
   /**

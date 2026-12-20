@@ -8,35 +8,66 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { InventoryService } from './inventory';
 
-// Mock D1Database
+// Mock D1Database com execução em memória das queries atuais (com tenant_id).
+const parseInsert = (sql: string, params: any[]) => {
+  const match = sql.match(/INSERT INTO (\w+) \(([^)]+)\)\s+VALUES\s*\(([\s\S]*?)\)\s*$/i);
+  if (!match) return null;
+  const [, table, colsRaw, valsRaw] = match;
+  const cols = colsRaw!.split(',').map(c => c.trim());
+  const tokens = valsRaw!.split(',').map(v => v.trim());
+  const row: Record<string, any> = {};
+  let idx = 0;
+  cols.forEach((col, i) => {
+    const token = tokens[i];
+    if (token === '?') row[col] = params[idx++];
+    else if (token && token.startsWith("'")) row[col] = token.replace(/^'|'$/g, '');
+    else row[col] = token === 'NULL' ? null : Number(token);
+  });
+  return { table: table!, row };
+};
+
 const createMockDB = () => {
   const tables: Record<string, any[]> = {
     products: [],
     kardex: []
   };
 
-  return {
-    prepare: vi.fn((sql: string) => {
-      return {
-        bind: vi.fn((...params: any[]) => {
-          return {
-            first: vi.fn(async () => {
-              if (sql.includes('SELECT stock FROM products')) {
-                const product = tables.products.find(p => p.id === params[0]);
-                return product ? { stock: product.stock } : null;
-              }
-              if (sql.includes('SELECT * FROM products WHERE id')) {
-                return tables.products.find(p => p.id === params[0]) || null;
-              }
-              return null;
-            }),
-            all: vi.fn(async () => ({ results: [] })),
-            run: vi.fn(async () => ({ success: true, meta: { changes: 1 } }))
-          };
-        })
-      };
+  const execute = (sql: string, params: any[]) => {
+    const insert = parseInsert(sql, params);
+    if (insert) {
+      tables[insert.table]!.push(insert.row);
+      return { success: true, meta: { changes: 1 } };
+    }
+    if (sql.includes('UPDATE products SET stock')) {
+      const product = tables.products!.find((p: any) => p.id === params[2]);
+      if (product) product.stock = params[0];
+      return { success: true, meta: { changes: 1 } };
+    }
+    return { success: true, meta: { changes: 0 } };
+  };
+
+  const makeBound = (sql: string, params: any[]) => ({
+    __sql: sql,
+    __params: params,
+    first: vi.fn(async () => {
+      if (sql.includes('FROM products WHERE id')) {
+        const product = tables.products!.find((p: any) => p.id === params[0]);
+        return product ? { ...product } : null;
+      }
+      return null;
     }),
-    batch: vi.fn(async (stmts: any[]) => stmts.map(() => ({ success: true }))),
+    all: vi.fn(async () => ({ results: [] })),
+    run: vi.fn(async () => execute(sql, params))
+  });
+
+  return {
+    prepare: vi.fn((sql: string) => ({
+      bind: vi.fn((...params: any[]) => makeBound(sql, params))
+    })),
+    batch: vi.fn(async (stmts: any[]) => {
+      for (const stmt of stmts) execute(stmt.__sql, stmt.__params);
+      return stmts.map(() => ({ success: true }));
+    }),
     _tables: tables // for test setup
   } as any;
 };
@@ -47,7 +78,7 @@ describe('InventoryService', () => {
 
   beforeEach(() => {
     mockDB = createMockDB();
-    service = new InventoryService(mockDB);
+    service = new InventoryService(mockDB, 'tenant-1');
     
     // Seed product
     mockDB._tables.products.push({
@@ -76,7 +107,7 @@ describe('InventoryService', () => {
       expect(result.movement_type).toBe('SALE');
 
       // Verifica se kardex foi inserido
-      const kardex = mockDB._tables.kardex.find(k => k.product_id === 'prod-1');
+      const kardex = mockDB._tables.kardex!.find((k: any) => k.product_id === 'prod-1');
       expect(kardex).toBeDefined();
       expect(kardex!.type).toBe('SALE');
       expect(kardex!.quantity).toBe(5);
@@ -141,18 +172,21 @@ describe('InventoryService', () => {
         id: 'prod-3', code: '3', name: 'Óleo 900ml', stock: 5, min_stock: 10, unit: 'UN', is_active: 1
       });
 
-      // Mock do prepare().all()
+      // Mock do prepare().bind().all()
       mockDB.prepare = vi.fn((sql: string) => ({
-        all: vi.fn(async () => ({
-          results: mockDB._tables.products
-            .filter(p => p.is_active === 1 && p.stock <= p.min_stock)
-            .map(p => ({ id: p.id, code: p.code, name: p.name, stock: p.stock, min_stock: p.min_stock, unit: p.unit }))
+        bind: vi.fn(() => ({
+          all: vi.fn(async () => ({
+            results: mockDB._tables.products!
+              .filter((p: any) => p.is_active === 1 && p.stock <= p.min_stock)
+              .sort((a: any, b: any) => (a.stock - a.min_stock) - (b.stock - b.min_stock))
+              .map((p: any) => ({ id: p.id, code: p.code, name: p.name, stock: p.stock, min_stock: p.min_stock, unit: p.unit }))
+          }))
         }))
       }));
 
       const lowStock = await service.getLowStockProducts();
-      expect(lowStock.results.length).toBe(2);
-      expect(lowStock.results[0].name).toBe('Óleo 900ml'); // Ordenado por (stock - min_stock) ASC
+      expect(lowStock.length).toBe(2);
+      expect(lowStock[0]!.name).toBe('Feijão 1kg'); // Ordenado por (stock - min_stock) ASC: -10 antes de -5
     });
   });
 
@@ -163,10 +197,12 @@ describe('InventoryService', () => {
       });
 
       mockDB.prepare = vi.fn((sql: string) => ({
-        first: vi.fn(async () => ({
-          total_cost: 100 * 22.50 + 50 * 5.00, // 2250 + 250 = 2500
-          total_items: 150,
-          product_count: 2
+        bind: vi.fn(() => ({
+          first: vi.fn(async () => ({
+            total_cost: 100 * 22.50 + 50 * 5.00, // 2250 + 250 = 2500
+            total_items: 150,
+            product_count: 2
+          }))
         }))
       }));
 

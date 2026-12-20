@@ -1,25 +1,13 @@
 import { defineConfig } from 'vitest/config';
-import { cloudflare } from '@cloudflare/vite-plugin';
 
+// Testes unitários com mocks de D1 (sem runtime Miniflare/Workers):
+// os services recebem um D1Database falso injetado, então rodam em Node puro.
 export default defineConfig({
-  plugins: [cloudflare()],
-  
   test: {
-    environment: 'miniflare',
+    environment: 'node',
     include: ['src/**/*.test.ts'],
     globals: true,
     setupFiles: ['./test/setup.ts'],
-    poolOptions: {
-      miniflare: {
-        wranglerConfigPath: './wrangler.jsonc',
-        // D1 local para testes
-        d1Databases: ['DB'],
-        kvNamespaces: ['CACHE_KV', 'SESSION_KV', 'RATE_LIMIT_KV'],
-        r2Buckets: ['ASSETS_BUCKET', 'BACKUP_BUCKET'],
-        queues: ['pdv-fiscal', 'pdv-sync', 'pdv-reports'],
-        durableObjects: { CASH_REGISTER_DO: 'CashRegisterDurableObject' }
-      }
-    },
     testTimeout: 10000
   }
 });
