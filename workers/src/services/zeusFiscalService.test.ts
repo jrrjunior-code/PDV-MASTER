@@ -2,7 +2,7 @@
  * ZeusFiscalService client — mapeamento de payload e gating por provider.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildZeusEmitRequest, emitViaZeus, isZeusConfigured } from './zeusFiscalService';
+import { buildZeusEmitRequest, cancelViaZeus, emitViaZeus, isZeusConfigured } from './zeusFiscalService';
 import type { CompanyData, FiscalConfig, SaleData } from './fiscalService';
 
 const sale: SaleData = {
@@ -113,5 +113,27 @@ describe('emitViaZeus', () => {
     const [url, init] = fetchMock.mock.calls[0] as any;
     expect(url).toBe('http://fiscal:8080/v1/fiscal/emit');
     expect(init.headers['X-Fiscal-Token']).toBe('tok');
+  });
+
+  it('cancelViaZeus converte codigo IBGE da chave de acesso para sigla UF', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      cancelled: true,
+      cStat: 135,
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await cancelViaZeus(
+      { ZEUS_SERVICE_URL: 'http://fiscal:8080', ZEUS_PFX_BASE64: 'AA==', ZEUS_PFX_PASSWORD: '123' },
+      '35261234567800123100650010000001231234567890',
+      'Cancelamento de teste',
+      '12.345.678/0001-23',
+      '2',
+    );
+
+    const [url, init] = fetchMock.mock.calls[0] as any;
+    expect(url).toBe('http://fiscal:8080/v1/fiscal/cancel');
+    const body = JSON.parse(init.body);
+    expect(body.credential.uf).toBe('SP');
+    expect(body.credential.cnpj).toBe('12345678000123');
   });
 });

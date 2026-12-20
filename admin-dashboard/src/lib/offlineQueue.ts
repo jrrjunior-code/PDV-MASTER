@@ -15,6 +15,7 @@ export interface QueuedSale {
   queuedAt: string;
   attempts: number;
   lastError: string | null;
+  status?: 'pending' | 'rejected';
 }
 
 const DB_NAME = 'pdv-master-offline';
@@ -70,8 +71,22 @@ export async function enqueueSale(payload: unknown, operatorId: string): Promise
 
 export async function listQueuedSales(operatorId?: string): Promise<QueuedSale[]> {
   const all = await withStore<QueuedSale[]>('readonly', (store) => store.getAll() as IDBRequest<QueuedSale[]>);
-  const sorted = [...all].sort((a, b) => a.queuedAt.localeCompare(b.queuedAt));
+  const sorted = [...all]
+    .filter((item) => item.status !== 'rejected')
+    .sort((a, b) => a.queuedAt.localeCompare(b.queuedAt));
   return operatorId ? sorted.filter((item) => item.operatorId === operatorId) : sorted;
+}
+
+export async function listRejectedSales(operatorId?: string): Promise<QueuedSale[]> {
+  const all = await withStore<QueuedSale[]>('readonly', (store) => store.getAll() as IDBRequest<QueuedSale[]>);
+  const sorted = [...all]
+    .filter((item) => item.status === 'rejected')
+    .sort((a, b) => a.queuedAt.localeCompare(b.queuedAt));
+  return operatorId ? sorted.filter((item) => item.operatorId === operatorId) : sorted;
+}
+
+export async function discardRejectedSale(requestId: string): Promise<void> {
+  await withStore('readwrite', (store) => store.delete(requestId));
 }
 
 export async function countQueuedSales(operatorId?: string): Promise<number> {
@@ -81,12 +96,15 @@ export async function countQueuedSales(operatorId?: string): Promise<number> {
 export interface FlushResult {
   sent: number;
   failed: number;
+  rejected: number;
   remaining: number;
 }
 
 /**
- * Tenta enviar as vendas do operador em ordem. Para na primeira falha
- * (preserva a ordem); a venda que falhou fica na fila com attempts+1.
+ * Tenta enviar as vendas pendentes do operador em ordem.
+ * - Erro 5xx/rede: para na primeira falha (preserva a ordem) e mantém pendente.
+ * - Erro 4xx (regra de negócio/estoque/preço): marca como 'rejected' para não
+ *   bloquear as demais vendas da fila e continua sincronizando.
  */
 export async function flushQueuedSales(
   operatorId: string,
@@ -95,21 +113,28 @@ export async function flushQueuedSales(
   const queue = await listQueuedSales(operatorId);
   let sent = 0;
   let failed = 0;
+  let rejected = 0;
   for (const item of queue) {
     try {
       await send(item.payload);
       await withStore('readwrite', (store) => store.delete(item.requestId));
       sent += 1;
     } catch (error: any) {
-      failed += 1;
+      const permanent = !isQueueableError(error);
       const updated: QueuedSale = {
         ...item,
         attempts: item.attempts + 1,
         lastError: error?.response?.data?.error || error?.message || 'Falha ao sincronizar',
+        status: permanent ? 'rejected' : 'pending',
       };
       await withStore('readwrite', (store) => store.put(updated));
+      if (permanent) {
+        rejected += 1;
+        continue;
+      }
+      failed += 1;
       break;
     }
   }
-  return { sent, failed, remaining: await countQueuedSales(operatorId) };
+  return { sent, failed, rejected, remaining: await countQueuedSales(operatorId) };
 }

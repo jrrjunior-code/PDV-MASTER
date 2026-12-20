@@ -141,14 +141,18 @@ export class CashRegisterService {
     const systemCalculated = register.current_balance;
     const difference = userCounted - systemCalculated;
 
+    const closeResult = await this.db.prepare(`
+      UPDATE cash_registers SET status = 'CLOSED', closed_at = ?, final_count = ?, system_calculated = ?, user_counted = ?, difference = ?
+      WHERE id = ? AND tenant_id = ? AND status = 'OPEN'
+    `).bind(now, userCounted, systemCalculated, userCounted, difference, registerId, tid).run();
+
+    if ((closeResult.meta?.changes ?? 0) === 0) {
+      throw new Error('Caixa já foi fechado ou não está aberto');
+    }
+
     await this.recordTransaction({
       register_id: registerId, type: 'CLOSING', amount: userCounted, description, operator_id: operatorId, tenant_id: tid
     });
-
-    await this.db.prepare(`
-      UPDATE cash_registers SET status = 'CLOSED', closed_at = ?, final_count = ?, system_calculated = ?, user_counted = ?, difference = ?
-      WHERE id = ? AND tenant_id = ?
-    `).bind(now, userCounted, systemCalculated, userCounted, difference, registerId, tid).run();
 
     return this.getRegisterState(registerId);
   }

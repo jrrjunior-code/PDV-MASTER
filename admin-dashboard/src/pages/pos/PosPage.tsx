@@ -159,8 +159,11 @@ export const PosPage: React.FC = () => {
         const syncQueue = async () => {
             if (navigator.onLine) {
                 const result = await flushQueuedSales(String(user.id), (payload) => apiHelpers.createSale(payload));
-                if (!cancelled && result.sent > 0) {
-                    setSaleNotice(`${result.sent} venda(s) offline sincronizada(s).`);
+                if (!cancelled && (result.sent > 0 || result.rejected > 0)) {
+                    const parts: string[] = [];
+                    if (result.sent > 0) parts.push(`${result.sent} venda(s) offline sincronizada(s).`);
+                    if (result.rejected > 0) parts.push(`${result.rejected} venda(s) offline rejeitada(s) pela API (verifique estoque/preço).`);
+                    setSaleNotice(parts.join(' '));
                 }
             }
             if (!cancelled) {

@@ -105,6 +105,19 @@ export function buildZeusEmitRequest(
   return input;
 }
 
+const IBGE_UF_BY_CODE: Record<string, string> = {
+  '11': 'RO', '12': 'AC', '13': 'AM', '14': 'RR', '15': 'PA', '16': 'AP', '17': 'TO',
+  '21': 'MA', '22': 'PI', '23': 'CE', '24': 'RN', '25': 'PB', '26': 'PE', '27': 'AL', '28': 'SE', '29': 'BA',
+  '31': 'MG', '32': 'ES', '33': 'RJ', '35': 'SP',
+  '41': 'PR', '42': 'SC', '43': 'RS',
+  '50': 'MS', '51': 'MT', '52': 'GO', '53': 'DF',
+};
+
+function ufFromAccessKey(accessKey: string): string {
+  const code = accessKey.slice(0, 2);
+  return IBGE_UF_BY_CODE[code] ?? code;
+}
+
 async function zeusFetch(env: ZeusEnv, path: string, body: unknown): Promise<any> {
   const base = (env.ZEUS_SERVICE_URL ?? '').replace(/\/+$/, '');
   const response = await fetch(`${base}${path}`, {
@@ -114,6 +127,7 @@ async function zeusFetch(env: ZeusEnv, path: string, body: unknown): Promise<any
       ...(env.ZEUS_SERVICE_TOKEN ? { 'X-Fiscal-Token': env.ZEUS_SERVICE_TOKEN } : {}),
     },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15_000),
   });
   const data: any = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -144,7 +158,7 @@ export async function cancelViaZeus(
     cnpj: cnpj.replace(/\D/g, ''),
     environment,
     ...(env.ZEUS_PFX_BASE64 && env.ZEUS_PFX_PASSWORD
-      ? { credential: { pfxBase64: env.ZEUS_PFX_BASE64, password: env.ZEUS_PFX_PASSWORD, cnpj: cnpj.replace(/\D/g, ''), uf: accessKey.slice(0, 2) } }
+      ? { credential: { pfxBase64: env.ZEUS_PFX_BASE64, password: env.ZEUS_PFX_PASSWORD, cnpj: cnpj.replace(/\D/g, ''), uf: ufFromAccessKey(accessKey) } }
       : {}),
   });
 }

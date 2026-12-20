@@ -36,10 +36,6 @@ export class InventoryService {
     private tenantId: string
   ) {}
 
-  private withTenant(sql: string): string {
-    return `WHERE tenant_id = '${this.tenantId}' AND ` + sql.replace(/^WHERE\s+/i, '');
-  }
-
   /**
    * Registra movimento de estoque + atualiza products.stock em uma única transação
    * Substitui: trigger kardex_stock_update (PG)
@@ -70,7 +66,16 @@ export class InventoryService {
       console.warn(`[InventoryService] Inconsistência detectada: expected=${expectedStock}, got=${newStock}`);
     }
 
-    // 2. Transação atômica: INSERT kardex + UPDATE products (ambos com tenant_id)
+    // 2. Transação atômica: INSERT kardex + UPDATE products (com guarda de estoque para saídas)
+    const isDebit = entry.type === 'SALE' || entry.type === 'BLEED';
+    const updateStmt = isDebit
+      ? this.db.prepare(`
+          UPDATE products SET stock = ?, updated_at = ? WHERE id = ? AND tenant_id = ? AND stock >= ?
+        `).bind(newStock, now, entry.product_id, tid, entry.quantity)
+      : this.db.prepare(`
+          UPDATE products SET stock = ?, updated_at = ? WHERE id = ? AND tenant_id = ?
+        `).bind(newStock, now, entry.product_id, tid);
+
     const results = await this.db.batch([
       this.db.prepare(`
         INSERT INTO kardex (id, tenant_id, product_id, type, quantity, balance_after, sale_id, register_id, reference_doc, description, operator_id, date, created_at)
@@ -89,12 +94,10 @@ export class InventoryService {
         now,
         now
       ),
-      this.db.prepare(`
-        UPDATE products SET stock = ?, updated_at = ? WHERE id = ? AND tenant_id = ?
-      `).bind(newStock, now, entry.product_id, tid)
+      updateStmt
     ]);
 
-    if (results.some(r => !r.success)) {
+    if (results.some(r => !r.success) || (isDebit && results[1]?.meta && results[1].meta.changes === 0)) {
       throw new Error('Falha ao registrar movimento de estoque');
     }
 

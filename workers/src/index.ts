@@ -256,7 +256,7 @@ app.use('*', cors({
     'http://localhost:5173',
     'http://localhost:3000'
   ],
-  allowHeaders: ['Content-Type', 'Authorization'],
+  allowHeaders: ['Content-Type', 'Authorization', 'X-Tenant-ID'],
   allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   maxAge: 86400,
   credentials: true
@@ -347,18 +347,31 @@ publicRoutes.get('/products/search', async (c) => {
   // Rota pública legada (sem auth): escopo estrito no tenant padrão.
   const tenantId = 'tenant-default-001';
 
-  // Busca FTS5
-  const results = await c.env.DB.prepare(`
-    SELECT p.id, p.code, p.name, p.price, p.stock, p.unit, p.image_url,
-           snippet(products_fts, 1, '<mark>', '</mark>', '...', 32) as snippet
-    FROM products_fts
-    JOIN products p ON products_fts.rowid = p.rowid
-    WHERE products_fts MATCH ? AND p.is_active = 1 AND p.tenant_id = ?
-    ORDER BY rank
-    LIMIT 20
-  `).bind(q, tenantId).all();
+  try {
+    // Busca FTS5
+    const results = await c.env.DB.prepare(`
+      SELECT p.id, p.code, p.name, p.price, p.stock, p.unit, p.image_url,
+             snippet(products_fts, 1, '<mark>', '</mark>', '...', 32) as snippet
+      FROM products_fts
+      JOIN products p ON products_fts.rowid = p.rowid
+      WHERE products_fts MATCH ? AND p.is_active = 1 AND p.tenant_id = ?
+      ORDER BY rank
+      LIMIT 20
+    `).bind(q, tenantId).all();
 
-  return c.json({ results: results.results });
+    return c.json({ results: results.results });
+  } catch {
+    const term = `%${q}%`;
+    const results = await c.env.DB.prepare(`
+      SELECT id, code, name, price, stock, unit, image_url, NULL as snippet
+      FROM products
+      WHERE tenant_id = ? AND is_active = 1 AND (name LIKE ? OR code LIKE ? OR barcode LIKE ? OR description LIKE ?)
+      ORDER BY name
+      LIMIT 20
+    `).bind(tenantId, term, term, term, term).all();
+
+    return c.json({ results: results.results });
+  }
 });
 
 app.route('/', publicRoutes);
@@ -558,14 +571,15 @@ api.post('/auth/change-password', async (c) => {
     return c.json({ error: 'Nova senha deve ter pelo menos 6 caracteres' }, 400);
   }
 
-  const row: any = await c.env.DB.prepare('SELECT password_hash FROM users WHERE id = ?')
+  const table = user.is_global ? 'global_users' : 'users';
+  const row: any = await c.env.DB.prepare(`SELECT password_hash FROM ${table} WHERE id = ?`)
     .bind(user.id).first();
   const ok = row ? await verifyPassword(String(current_password ?? ''), row.password_hash) : false;
   if (!ok) return c.json({ error: 'Senha atual incorreta' }, 400);
 
   const newHash = await hashPassword(String(new_password));
   await c.env.DB.prepare(
-    `UPDATE users SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = ?`
+    `UPDATE ${table} SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = ?`
   ).bind(newHash, new Date().toISOString(), user.id).run();
   await invalidateUserTokens(user.id, c.env.DB);
 
@@ -1903,11 +1917,16 @@ api.post('/sales/:id/cancel', async (c) => {
     'SELECT product_id, quantity FROM sale_items WHERE sale_id = ? AND tenant_id = ? ORDER BY product_id'
   ).bind(saleId, tenantId).all();
 
+  // Trava atômica contra cancelamento concorrente antes de estornar estoque e caixa
+  const lockResult = await c.env.DB.prepare(
+    'UPDATE sales SET is_cancelled = 1, cancellation_reason = ? WHERE id = ? AND tenant_id = ? AND is_cancelled = 0'
+  ).bind(reason, saleId, tenantId).run();
+  if ((lockResult.meta?.changes ?? 0) === 0) {
+    return c.json({ error: 'Venda já está cancelada.' }, 409);
+  }
+
   const now = new Date().toISOString();
-  const statements: D1PreparedStatement[] = [
-    c.env.DB.prepare('UPDATE sales SET is_cancelled = 1, cancellation_reason = ? WHERE id = ? AND tenant_id = ?')
-      .bind(reason, saleId, tenantId),
-  ];
+  const statements: D1PreparedStatement[] = [];
 
   for (const item of items.results as any[]) {
     statements.push(c.env.DB.prepare(`
@@ -2693,11 +2712,12 @@ legacyAuth.post('/auth/change-password', authMiddleware, async (c) => {
   const user = c.get('user');
   const { current_password, new_password } = await c.req.json();
   if (!new_password || String(new_password).length < 6) return c.json({ error: 'Nova senha deve ter pelo menos 6 caracteres' }, 400);
-  const row: any = await c.env.DB.prepare('SELECT password_hash FROM users WHERE id = ?').bind(user.id).first();
+  const table = user.is_global ? 'global_users' : 'users';
+  const row: any = await c.env.DB.prepare(`SELECT password_hash FROM ${table} WHERE id = ?`).bind(user.id).first();
   const ok = row ? await verifyPassword(String(current_password ?? ''), row.password_hash) : false;
   if (!ok) return c.json({ error: 'Senha atual incorreta' }, 400);
   const newHash = await hashPassword(String(new_password));
-  await c.env.DB.prepare(`UPDATE users SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = ?`).bind(newHash, new Date().toISOString(), user.id).run();
+  await c.env.DB.prepare(`UPDATE ${table} SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = ?`).bind(newHash, new Date().toISOString(), user.id).run();
   await invalidateUserTokens(user.id, c.env.DB);
   return c.json({ success: true });
 });
