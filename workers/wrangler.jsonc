@@ -68,7 +68,8 @@
         "queue": "pdv-fiscal",
         "max_batch_size": 10,
         "max_batch_timeout": 5,
-        "max_retries": 3
+        "max_retries": 3,
+        "dead_letter_queue": "pdv-fiscal-dlq"
       }
     ]
   },
@@ -78,6 +79,8 @@
   },
 
   "placement": { "mode": "smart" },
+
+  "observability": { "enabled": true },
 
   "upload_source_maps": true
 }

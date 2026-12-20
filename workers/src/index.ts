@@ -3483,11 +3483,22 @@ export async function weeklyBackup(env: Env): Promise<void> {
     ORDER BY name
   `).all<{ name: string }>();
 
+  const BACKUP_PAGE_SIZE = 5000;
   const tables: Record<string, unknown[]> = {};
   for (const { name } of tableRows) {
     try {
-      const { results } = await env.DB.prepare(`SELECT * FROM "${name}" LIMIT 100000`).all();
-      tables[name] = results;
+      const allRows: unknown[] = [];
+      let offset = 0;
+      while (true) {
+        const { results } = await env.DB.prepare(`SELECT * FROM "${name}" LIMIT ? OFFSET ?`)
+          .bind(BACKUP_PAGE_SIZE, offset)
+          .all();
+        if (!results || results.length === 0) break;
+        allRows.push(...results);
+        if (results.length < BACKUP_PAGE_SIZE) break;
+        offset += BACKUP_PAGE_SIZE;
+      }
+      tables[name] = allRows;
     } catch (err) {
       console.error(`[CRON] Backup: falha ao exportar tabela ${name}:`, err);
       tables[name] = [];
