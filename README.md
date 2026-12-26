@@ -38,6 +38,11 @@ Os testes de integração precisam de PostgreSQL de desenvolvimento com permiss�
 ## Guias
 
 - [Produção na Cloudflare (stack canônica)](PRODUCAO-CLOUDFLARE.md)
+- [Arquitetura do sistema](docs/ARCHITECTURE.md)
+- [Referência da API](docs/API.md)
+- [Estratégia e execução de testes](docs/TESTING.md)
+- [Contribuição](CONTRIBUTING.md)
+- [Segurança](SECURITY.md)
 - [Guia de empresas (tenants), usuários e bancos separados](GUIA-EMPRESAS.md)
 - [Instalação, produção e backup do legado Docker](PRODUCAO.md)
 - [Fila offline e IndexedDB](FILA-OFFLINE.md)

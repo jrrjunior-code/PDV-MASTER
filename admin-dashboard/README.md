@@ -6,7 +6,7 @@ Painel administrativo React para o sistema PDV Master, consumindo a API do Cloud
 
 ```bash
 cd admin-dashboard
-npm install
+npm ci
 cp .env.example .env.local
 # Configure VITE_API_BASE no .env.local
 npm run dev
