@@ -13,4 +13,3 @@ e este projeto usa versionamento semântico.
 - Adicionada visão da arquitetura do sistema.
 - Adicionada referência da API REST e estratégia de testes.
 - Adicionado exemplo de ambiente para o dashboard administrativo.
-- Corrigido o link de licença no README do Worker.
